@@ -2,10 +2,10 @@ from decimal import Decimal
 
 import pytest
 
-import spork30.portfolio as portfolio
-from spork30.models import MarketPosition, Phase, Side, WorkingOrder
-from spork30.risk import RiskRefusal, RiskState, check_order
-from spork30.strategy import market_slug
+import maker_bot.portfolio as portfolio
+from maker_bot.models import MarketPosition, Phase, Side, WorkingOrder
+from maker_bot.risk import RiskRefusal, RiskState, check_order
+from maker_bot.strategy import market_slug
 
 from conftest import BASE, WINDOW, book_at, events, make_engine
 

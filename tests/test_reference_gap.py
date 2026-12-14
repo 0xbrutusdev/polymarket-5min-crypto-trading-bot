@@ -9,11 +9,11 @@ from decimal import Decimal
 
 import pytest
 
-from spork30.config import StrategyConfig, TradingMode, load_config
-from spork30.live import live_preflight
-from spork30.models import Phase
-from spork30.reference import RefTrade, RefWindow, decompose_window, sim_windows, simcompare
-from spork30.strategy import fair_guard_blocks, lagging_outcome, lean_allowance
+from maker_bot.config import StrategyConfig, TradingMode, load_config
+from maker_bot.live import live_preflight
+from maker_bot.models import Phase
+from maker_bot.reference import RefTrade, RefWindow, decompose_window, sim_windows, simcompare
+from maker_bot.strategy import fair_guard_blocks, lagging_outcome, lean_allowance
 
 from conftest import BASE, book_at, events, make_config, make_engine
 
@@ -44,13 +44,17 @@ def _places(actions):
 # --- strategy helpers -------------------------------------------------------------
 
 
-def test_lean_allowance_counts_resting_and_is_off_by_default():
+def test_lean_allowance_counts_resting_and_is_on_by_default():
     on = StrategyConfig(lean_size_clamp=True, max_lean_shares=Decimal("6"))
     up, down = Decimal("745"), Decimal("750")  # Up sold 5 ahead
     assert lean_allowance("Up", up, down, Decimal("0"), on) == Decimal("1")
     assert lean_allowance("Down", up, down, Decimal("0"), on) == Decimal("11")
     assert lean_allowance("Down", up, down, Decimal("10"), on) == Decimal("1")
-    assert lean_allowance("Up", up, down, Decimal("0"), StrategyConfig()) is None
+    assert lean_allowance("Up", up, down, Decimal("0"), StrategyConfig(lean_size_clamp=False)) is None
+    # The default: clips are clamped to a cap of 5, so one fill cannot overshoot it.
+    assert StrategyConfig().lean_size_clamp and StrategyConfig().max_lean_shares == Decimal("5")
+    assert lean_allowance("Up", up, down, Decimal("0"), StrategyConfig()) == Decimal("0")
+    assert lean_allowance("Up", Decimal("750"), down, Decimal("0"), StrategyConfig()) == Decimal("5")
 
 
 def test_lagging_outcome_is_the_side_sold_less():
@@ -265,3 +269,37 @@ def test_simcompare_reads_a_log_and_scores_against_the_reference(tmp_path):
     assert rep["reference_overlap"]["one_sided_pct"] == 0.0
     assert rep["paired_improvement"]["mean"] == 0.0
     assert rep["acceptance"]["passed"] is False
+
+
+def test_a_lean_cap_under_the_minimum_order_set_in_the_environment_keeps_its_old_meaning(monkeypatch, tmp_path):
+    import pytest
+    from maker_bot.config import load_config
+
+    monkeypatch.setenv("BOT_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("TRADING_MODE", "SIMULATION")
+    monkeypatch.delenv("LEAN_SIZE_CLAMP", raising=False)
+    monkeypatch.delenv("MAX_LEAN_SHARES", raising=False)
+    assert load_config().strategy.lean_size_clamp and load_config().strategy.max_lean_shares == Decimal("5")
+    monkeypatch.setenv("MAX_LEAN_SHARES", "3")
+    assert load_config().strategy.lean_size_clamp is False  # cap 3, clips unclamped, as before
+    monkeypatch.setenv("LEAN_SIZE_CLAMP", "1")
+    with pytest.raises(SystemExit):
+        load_config()
+    monkeypatch.setenv("MAX_LEAN_SHARES", "0")
+    assert load_config().strategy.max_lean_shares == Decimal("0")  # 0 switches the cap off
+
+
+def test_with_the_default_clamp_no_single_fill_takes_the_pair_past_five_shares(tmp_path):
+    from conftest import BASE, make_engine
+    from maker_bot.models import BookTop, Phase
+
+    engine = make_engine(tmp_path, strategy=StrategyConfig(fair_edge=Decimal("0")))
+    m = engine.ensure(BASE)
+    m.phase = Phase.QUOTING; m.split_submitted = True; m.split_size = Decimal("750"); m.up = m.down = Decimal("750")
+    book = lambda now: BookTop(bid=Decimal("0.50"), ask=Decimal("0.52"), observed_ts=now)
+    placed = [a.detail for a in engine._refresh_quotes(m, BASE + 2, book(BASE + 2), None) if a.kind == "PLACE"]
+    assert {p["outcome"] for p in placed} == {"Up", "Down"} and all(Decimal(p["size"]) == 5 for p in placed)
+    up = next(p["order_id"] for p in placed if p["outcome"] == "Up")
+    engine.apply_fill(up, Decimal("5"), Decimal("0.52"), ts=BASE + 3)
+    again = [a.detail["outcome"] for a in engine._refresh_quotes(m, BASE + 4, book(BASE + 4), None) if a.kind == "PLACE"]
+    assert "Up" not in again and m.down - m.up == Decimal("5")

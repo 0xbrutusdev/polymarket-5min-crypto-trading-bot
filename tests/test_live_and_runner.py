@@ -2,11 +2,11 @@ from decimal import Decimal
 
 import pytest
 
-from spork30.config import StrategyConfig
-from spork30.live import LiveTradingDisabled, _redact, assert_live_allowed, submit
-from spork30.models import MarketPosition, Side
-from spork30.risk import RiskRefusal, RiskState, check_order
-from spork30.strategy import complement_asks
+from maker_bot.config import StrategyConfig
+from maker_bot.live import LiveTradingDisabled, _redact, assert_live_allowed, submit
+from maker_bot.models import MarketPosition, Side
+from maker_bot.risk import RiskRefusal, RiskState, check_order
+from maker_bot.strategy import complement_asks
 
 from conftest import make_config
 
@@ -41,7 +41,7 @@ def test_redact_ignores_short_or_unset_values(monkeypatch):
 
 
 def test_live_gates(tmp_path, monkeypatch):
-    from spork30.config import TradingMode
+    from maker_bot.config import TradingMode
     config = make_config(tmp_path, TradingMode.LIVE)
     monkeypatch.delenv("LIVE_TRADING_CONFIRM", raising=False)
     with pytest.raises(LiveTradingDisabled):
@@ -57,7 +57,7 @@ def test_live_gates(tmp_path, monkeypatch):
 
 
 def test_simulation_window_runs_end_to_end(sim_env):
-    from spork30.runner import simulate_window
+    from maker_bot.runner import simulate_window
     lines = simulate_window()
     kinds = [line.split()[1] for line in lines]
     # Nothing fills in the runner, so every pair merges at +358 and there is no residual to redeem.
@@ -67,7 +67,7 @@ def test_simulation_window_runs_end_to_end(sim_env):
 
 def test_runner_refuses_live(sim_env, monkeypatch):
     monkeypatch.setenv("TRADING_MODE", "LIVE")
-    from spork30.runner import simulate_window
+    from maker_bot.runner import simulate_window
     with pytest.raises(SystemExit):
         simulate_window()
 

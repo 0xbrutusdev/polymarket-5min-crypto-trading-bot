@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from spork30.activity import Book, LogTail
+from maker_bot.activity import Book, LogTail
 
 
 def _append(path: Path, *records: dict, newline: bool = True) -> None:

@@ -1,4 +1,4 @@
-spork30/.env
+maker_bot/.env
 .env
 data/runtime/
 data/backtest/
@@ -6,3 +6,5 @@ data/reference/
 docs/
 logs/
 scripts/
+.venv/
+__pycache__/

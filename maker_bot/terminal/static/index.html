@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en" data-mode="SIMULATION">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="terminal-token" content="__TOKEN__">
+<title>Trading terminal</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div id="livebanner" hidden></div>
+<header class="top">
+  <div class="brand">MAKER-BOT</div>
+  <div id="mode" class="mode" title="Execution mode">SIMULATION</div>
+  <div id="status" class="pill">CONNECTING</div>
+  <div class="clock">
+    <span class="lbl">Window</span> <span id="win" class="num">-</span>
+    <span id="left" class="num big">-:--</span>
+    <span class="bar"><span id="leftbar"></span></span>
+  </div>
+  <div class="spot">
+    <span class="lbl">BTC</span> <span id="btc" class="num big">-</span>
+    <span class="lbl">to beat</span> <span id="beat" class="num">-</span>
+    <span id="delta" class="num">-</span>
+    <span class="lbl">fair Up</span> <span id="fair" class="num">-</span>
+  </div>
+  <div class="conn" id="conn"></div>
+  <div class="actions">
+    <button id="b-pause" class="btn">Pause quoting</button>
+    <button id="b-cancel" class="btn">Cancel all</button>
+    <button id="b-arm" class="btn warn" hidden>Arm live</button>
+    <button id="b-stop" class="btn danger">Emergency stop</button>
+  </div>
+</header>
+
+<div id="alert" class="alert" hidden></div>
+
+<section class="tiles" id="tiles"></section>
+
+<main class="grid">
+  <section class="panel p-price">
+    <h2>Up token price, this window <span class="legend" id="lg-price"></span></h2>
+    <div class="chart" id="c-price"></div>
+    <h2>BTC spot against the price to beat</h2>
+    <div class="chart short" id="c-btc"></div>
+  </section>
+  <section class="panel p-book">
+    <h2>Order book <span class="sub" id="booksrc"></span></h2>
+    <div class="books">
+      <div><div class="bookhead">Up</div><div id="book-Up" class="book"></div></div>
+      <div><div class="bookhead">Down</div><div id="book-Down" class="book"></div></div>
+    </div>
+  </section>
+  <section class="panel p-side">
+    <h2>Positions</h2>
+    <div class="scroll" id="positions"></div>
+    <h2>Risk limits</h2>
+    <div id="risk"></div>
+    <h2>Market trades <span class="sub" id="tradecount"></span></h2>
+    <div class="scroll tape" id="tape"></div>
+  </section>
+  <section class="panel p-pnl">
+    <h2>Session PnL <span class="legend" id="lg-pnl"></span></h2>
+    <div class="chart" id="c-pnl"></div>
+  </section>
+  <section class="panel p-tabs">
+    <nav class="tabs" id="tabs"></nav>
+    <div class="tabbody scroll" id="tabbody"></div>
+  </section>
+</main>
+
+<div id="tooltip" class="tooltip" hidden></div>
+<div id="modal" class="modal" hidden>
+  <div class="dialog" role="dialog" aria-modal="true">
+    <h3 id="m-title"></h3>
+    <p id="m-text"></p>
+    <input id="m-input" type="text" autocomplete="off" spellcheck="false" hidden>
+    <div class="m-actions"><button id="m-cancel" class="btn">Back</button><button id="m-ok" class="btn danger">Confirm</button></div>
+  </div>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>

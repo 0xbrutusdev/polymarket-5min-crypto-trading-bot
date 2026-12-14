@@ -2,10 +2,10 @@
 
 from decimal import Decimal
 
-from spork30.activity import Book
-from spork30.models import Phase
-from spork30.portfolio import cash_identity_gap
-from spork30.screen import risk_pane
+from maker_bot.activity import Book
+from maker_bot.models import Phase
+from maker_bot.portfolio import cash_identity_gap
+from maker_bot.screen import risk_pane
 
 from conftest import BASE, WINDOW, book_at, events, make_engine
 

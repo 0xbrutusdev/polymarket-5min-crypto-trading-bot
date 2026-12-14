@@ -8,11 +8,11 @@ from decimal import Decimal
 from email.message import Message
 from urllib.parse import parse_qs, urlsplit
 
-from spork30.config import StrategyConfig
-from spork30.models import BookTop, Phase
-from spork30.reference import ADDRESS, fetch_activity, profile, rebate_rows, windows_from_activity
-from spork30.simulate import BookPoller
-from spork30.spotfeed import SpotFeed
+from maker_bot.config import StrategyConfig
+from maker_bot.models import BookTop, Phase
+from maker_bot.reference import ADDRESS, fetch_activity, profile, rebate_rows, windows_from_activity
+from maker_bot.simulate import BookPoller
+from maker_bot.spotfeed import SpotFeed
 
 from conftest import BASE, WINDOW, book_at, events, make_engine
 
@@ -114,7 +114,7 @@ def test_fetch_activity_pages_v2_by_cursor_and_keeps_cache_field_names(tmp_path,
         urls.append(request.full_url)
         return _Body(pages[len(urls) - 1])
 
-    monkeypatch.setattr("spork30.reference.urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("maker_bot.reference.urllib.request.urlopen", fake_urlopen)
     cache = tmp_path / "activity.json"
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps([_row("MAKER_REBATE", BASE + 86400, usdc="1.2")]), encoding="utf-8")
@@ -142,7 +142,7 @@ def test_fetch_activity_pages_v2_by_cursor_and_keeps_cache_field_names(tmp_path,
 
 
 def test_fetch_activity_stops_on_a_null_cursor_even_when_the_page_is_full(tmp_path, monkeypatch):
-    monkeypatch.setattr("spork30.reference.PAGE", 2)
+    monkeypatch.setattr("maker_bot.reference.PAGE", 2)
     page = {"data": [
         _v2("MAKER_REBATE", BASE, usdc=1, tx="0xa"),
         _v2("MAKER_REBATE", BASE + 1, usdc=2, tx="0xb"),
@@ -155,7 +155,7 @@ def test_fetch_activity_stops_on_a_null_cursor_even_when_the_page_is_full(tmp_pa
             raise AssertionError("walk continued after a null cursor")
         return _Body(page)
 
-    monkeypatch.setattr("spork30.reference.urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("maker_bot.reference.urllib.request.urlopen", fake_urlopen)
     rows = fetch_activity(since=BASE, until=BASE + 10, cache=tmp_path / "activity.json", quiet=True, sleep=0)
     assert len(calls) == 1 and "offset" not in _query(calls[0])
     assert [r["transactionHash"] for r in rows] == ["0xa", "0xb"]
@@ -173,7 +173,7 @@ def test_fetch_activity_treats_null_data_as_an_empty_page(tmp_path, monkeypatch)
         calls.append(request.full_url)
         return _Body(pages[len(calls) - 1])
 
-    monkeypatch.setattr("spork30.reference.urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("maker_bot.reference.urllib.request.urlopen", fake_urlopen)
     rows = fetch_activity(since=BASE, until=BASE + 10, cache=tmp_path / "activity.json", quiet=True, sleep=0)
     assert len(calls) == 2 and _query(calls[1])["cursor"] == ["next"]
     assert [r["usdcSize"] for r in rows] == [1]
@@ -181,7 +181,7 @@ def test_fetch_activity_treats_null_data_as_an_empty_page(tmp_path, monkeypatch)
 
 def test_fetch_retries_429_using_retry_after(tmp_path, monkeypatch):
     sleeps: list[float] = []
-    monkeypatch.setattr("spork30.reference.time.sleep", lambda delay: sleeps.append(delay))
+    monkeypatch.setattr("maker_bot.reference.time.sleep", lambda delay: sleeps.append(delay))
     headers = Message()
     headers["Retry-After"] = "7"
     calls = {"n": 0}
@@ -192,7 +192,7 @@ def test_fetch_retries_429_using_retry_after(tmp_path, monkeypatch):
             raise urllib.error.HTTPError(request.full_url, 429, "busy", headers, io.BytesIO(b""))
         return _Body({"data": [], "pagination": {"has_more": False, "next_cursor": None}})
 
-    monkeypatch.setattr("spork30.reference.urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("maker_bot.reference.urllib.request.urlopen", fake_urlopen)
     rows = fetch_activity(since=BASE, until=BASE + 10, cache=tmp_path / "activity.json", quiet=True, sleep=0)
     assert calls["n"] == 2 and sleeps == [7.0] and rows == []
 

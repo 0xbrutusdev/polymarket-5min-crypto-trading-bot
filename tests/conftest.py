@@ -1,4 +1,4 @@
-"""Shared fixtures. Configs are built directly so no test reads spork30/.env."""
+"""Shared fixtures. Configs are built directly so no test reads maker_bot/.env."""
 
 from __future__ import annotations
 
@@ -8,10 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from spork30.config import AppConfig, RiskConfig, StrategyConfig, TradingMode
-from spork30.execution import ClipSchedule
-from spork30.models import BookTop, window_start_for
-from spork30.portfolio import Engine
+from maker_bot.config import AppConfig, RiskConfig, StrategyConfig, TradingMode
+from maker_bot.execution import ClipSchedule
+from maker_bot.models import BookTop, window_start_for
+from maker_bot.portfolio import Engine
 
 WINDOW = 300
 # A 300-aligned window start well away from zero.

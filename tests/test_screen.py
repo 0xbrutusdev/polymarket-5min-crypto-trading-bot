@@ -2,8 +2,8 @@
 
 from decimal import Decimal
 
-from spork30.activity import Book
-from spork30.screen import build, snapshot_text
+from maker_bot.activity import Book
+from maker_bot.screen import build, snapshot_text
 
 from conftest import BASE
 

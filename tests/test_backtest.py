@@ -2,8 +2,8 @@
 
 from decimal import Decimal
 
-from spork30.backtest import Print, ReconstructedBook, WindowData, replay_config, replay_window as _replay
-from spork30.config import StrategyConfig
+from maker_bot.backtest import Print, ReconstructedBook, WindowData, replay_config, replay_window as _replay
+from maker_bot.config import StrategyConfig
 
 from conftest import BASE
 

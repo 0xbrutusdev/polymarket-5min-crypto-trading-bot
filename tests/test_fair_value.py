@@ -3,10 +3,10 @@ holding rules (U1). Pure functions first, then the engine, then the feed."""
 
 from decimal import Decimal
 
-from spork30.config import StrategyConfig
-from spork30.models import Phase
-from spork30.spotfeed import SpotFeed
-from spork30.strategy import (
+from maker_bot.config import StrategyConfig
+from maker_bot.models import Phase
+from maker_bot.spotfeed import SpotFeed
+from maker_bot.strategy import (
     complement_asks,
     fair_asks,
     fair_up,
@@ -145,7 +145,7 @@ def test_engine_with_fair_on_rests_nothing_without_spot(tmp_path):
 
 
 def test_engine_lean_cap_withdraws_and_restores_the_leading_side(tmp_path):
-    strategy = StrategyConfig(fair_edge=Decimal("0"), max_lean_shares=Decimal("3"))
+    strategy = StrategyConfig(fair_edge=Decimal("0"), max_lean_shares=Decimal("3"), lean_size_clamp=False)
     engine = make_engine(tmp_path, strategy=strategy)
     _minted(engine)
     actions = _quote_once(engine, BASE + 2)
@@ -166,7 +166,7 @@ def test_engine_lean_cap_withdraws_and_restores_the_leading_side(tmp_path):
 
 
 def test_engine_lean_cap_cancels_a_live_ask_that_gets_ahead(tmp_path):
-    strategy = StrategyConfig(fair_edge=Decimal("0"), max_lean_shares=Decimal("1"))
+    strategy = StrategyConfig(fair_edge=Decimal("0"), max_lean_shares=Decimal("1"), lean_size_clamp=False)
     engine = make_engine(tmp_path, strategy=strategy)
     _minted(engine)
     actions = _quote_once(engine, BASE + 2)
@@ -232,8 +232,8 @@ def test_spot_feed_parses_binance_trade_messages_and_ignores_noise():
 
 
 def test_loop_passes_spot_beat_and_sigma_to_the_engine(tmp_path, live_env):
-    from spork30.config import TradingMode
-    from spork30.loop import run_loop
+    from maker_bot.config import TradingMode
+    from maker_bot.loop import run_loop
     from conftest import FakeVenue
 
     strategy = StrategyConfig(fair_edge=Decimal("0.03"))

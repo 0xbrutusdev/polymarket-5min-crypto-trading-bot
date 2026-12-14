@@ -1,8 +1,8 @@
 from decimal import Decimal
 
-from spork30.config import TradingMode
-from spork30.loop import _dispatch_resting_cancels, cancel_all_live, run_loop
-from spork30.models import Phase
+from maker_bot.config import TradingMode
+from maker_bot.loop import _dispatch_resting_cancels, cancel_all_live, run_loop
+from maker_bot.models import Phase
 
 from conftest import BASE, WINDOW, FakeVenue, events, make_engine
 
@@ -253,8 +253,53 @@ def test_deferred_success_is_logged_and_changes_nothing(tmp_path, live_env):
 def test_cancel_all_live_skips_unacked_orders(tmp_path, live_env):
     engine, venue = _armed(tmp_path)
     m = engine.ensure(BASE)
-    from spork30.models import Side, WorkingOrder
+    from maker_bot.models import Side, WorkingOrder
     m.orders["a"] = WorkingOrder(order_id="a", outcome="Up", side=Side.SELL, price=Decimal("0.5"), size=Decimal("5"), exchange_id="")
     m.orders["b"] = WorkingOrder(order_id="b", outcome="Down", side=Side.SELL, price=Decimal("0.5"), size=Decimal("5"), exchange_id="x")
     assert cancel_all_live(engine.config, engine, venue, quiet=True) == 1
     assert venue.kinds() == ["CANCEL"] and not m.orders["a"].live and not m.orders["b"].live
+
+
+def test_failed_merge_and_redeem_take_the_cycle_out_of_todays_pnl_exactly_once(tmp_path):
+    from maker_bot.loop import _undo_merge, _undo_redeem
+
+    engine = make_engine(tmp_path)
+    m = engine.ensure(BASE)
+    m.phase = Phase.CLOSED; m.split_submitted = True; m.split_size = Decimal("750")
+    m.cash = Decimal("-2"); m.merged = Decimal("740"); m.redeemed = Decimal("0"); m.pnl_booked = True
+    engine.risk_state.realized_pnl_today = Decimal("-7")  # -5 from earlier windows, -2 from this one
+    _undo_merge(engine, {"slug": m.slug, "size": "740"})
+    _undo_redeem(engine, {"slug": m.slug, "size": "0", "winner": "Up"})
+    assert engine.risk_state.realized_pnl_today == Decimal("-5")
+    assert m.cash == Decimal("-742") and not m.pnl_booked
+
+
+def test_a_slow_tick_pulls_the_quotes_until_the_loop_keeps_up_again(tmp_path):
+    from maker_bot.config import AppConfig, RiskConfig
+    from maker_bot.loop import _slow_loop_guard
+    import dataclasses
+
+    engine = make_engine(tmp_path)
+    m = engine.ensure(BASE)
+    m.phase = Phase.QUOTING; m.split_submitted = True; m.split_size = Decimal("750"); m.up = m.down = Decimal("750")
+    from maker_bot.models import BookTop
+
+    def quote(now):
+        book = BookTop(bid=Decimal("0.50"), ask=Decimal("0.52"), observed_ts=now)
+        return engine._refresh_quotes(m, now, book, None)
+
+    assert {a.kind for a in quote(BASE + 2)} == {"PLACE"}
+    fast = _slow_loop_guard(engine, BASE + 2, 2500, 5)  # one tick took 2.5 s
+    assert fast == 0 and engine.quote_block == "slow_loop" and events(engine, "slow_loop")
+    actions = quote(BASE + 3)
+    assert any(a.kind == "QUOTES_PULLED" and a.detail["reason"] == "slow_loop" for a in actions)
+    assert not any(o.live for o in m.orders.values())
+    fast = _slow_loop_guard(engine, BASE + 3, 20, fast)
+    fast = _slow_loop_guard(engine, BASE + 4, 20, fast)
+    assert engine.quote_block == "slow_loop"  # two fast ticks are not enough
+    fast = _slow_loop_guard(engine, BASE + 5, 20, fast)
+    assert engine.quote_block is None and events(engine, "slow_loop_cleared")
+    assert {a.kind for a in quote(BASE + 6)} == {"PLACE"}
+    # Off at 0, and an operator pause is never cleared by it.
+    engine.config = dataclasses.replace(engine.config, risk=dataclasses.replace(engine.config.risk, max_tick_ms=0))
+    assert _slow_loop_guard(engine, BASE + 7, 9000, 0) == 0 and engine.quote_block is None

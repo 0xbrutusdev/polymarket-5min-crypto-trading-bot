@@ -2,11 +2,11 @@
 
 from decimal import Decimal
 
-from spork30.activity import Book
-from spork30.config import StrategyConfig
-from spork30.live import live_preflight
-from spork30.models import Phase
-from spork30.strategy import market_slug
+from maker_bot.activity import Book
+from maker_bot.config import StrategyConfig
+from maker_bot.live import live_preflight
+from maker_bot.models import Phase
+from maker_bot.strategy import market_slug
 
 from conftest import BASE, WINDOW, book_at, make_config, make_engine
 
@@ -77,7 +77,7 @@ def test_open_window_is_marked_at_merge_value():
 
 
 def test_spot_two_seconds_old_is_not_quoted_on():
-    from spork30.spotfeed import SpotFeed
+    from maker_bot.spotfeed import SpotFeed
 
     feed = SpotFeed(start=False)
     feed.record(Decimal("100000"), BASE + 0.5)

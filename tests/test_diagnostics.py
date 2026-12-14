@@ -2,8 +2,8 @@
 
 from decimal import Decimal
 
-from spork30.backtest import WindowResult
-from spork30.diagnostics import (
+from maker_bot.backtest import WindowResult
+from maker_bot.diagnostics import (
     block_bootstrap,
     bucket_summary,
     decompose,
@@ -12,8 +12,8 @@ from spork30.diagnostics import (
     percentile,
     regime_expectancy,
 )
-from spork30.fillmodel import FillRecord
-from spork30.strategy import fair_up
+from maker_bot.fillmodel import FillRecord
+from maker_bot.strategy import fair_up
 
 from conftest import BASE
 

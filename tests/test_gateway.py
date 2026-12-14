@@ -8,9 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
-import spork30.gateway as gateway
-from spork30.gateway import PolymarketVenue
-from spork30.models import Phase, Side, WorkingOrder
+import maker_bot.gateway as gateway
+from maker_bot.gateway import PolymarketVenue
+from maker_bot.models import Phase, Side, WorkingOrder
 
 from conftest import BASE, make_engine
 
