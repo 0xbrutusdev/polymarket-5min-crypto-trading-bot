@@ -66,6 +66,7 @@ EDITABLE: dict[str, dict[str, tuple]] = {
         "max_position_per_outcome": (Decimal("5"), Decimal("1000000")),
         "max_order_size": (Decimal("5"), Decimal("100000")),
         "max_daily_loss": (Decimal("1"), Decimal("10000000")),
+        "max_drawdown": (Decimal("1"), Decimal("10000000")),
         "max_total_exposure": (Decimal("5"), Decimal("10000000")),
         "max_open_markets": (1, 100),
         "max_orders_per_10s": (1, 1000),
@@ -83,7 +84,7 @@ EDITABLE: dict[str, dict[str, tuple]] = {
 }
 # In LIVE a running bot may only be made safer: these risk limits can be
 # lowered from the terminal, never raised, and nothing else can change.
-LIVE_TIGHTEN_ONLY = frozenset({"max_position_per_outcome", "max_order_size", "max_daily_loss", "max_total_exposure",
+LIVE_TIGHTEN_ONLY = frozenset({"max_position_per_outcome", "max_order_size", "max_daily_loss", "max_drawdown", "max_total_exposure",
                                "max_open_markets", "max_orders_per_10s"})
 
 
@@ -391,7 +392,8 @@ class Bot:
                     collateral = adapter.collateral()
                 except Exception:
                     pass
-                self.preflight = live_preflight(self.config, collateral=collateral, open_markets=self.engine.open_count())
+                self.preflight = live_preflight(self.config, collateral=collateral, open_markets=self.engine.open_count(),
+                                                expected=self.engine.free_capital())
                 if self.preflight:
                     raise LiveTradingDisabled("; ".join(self.preflight))
                 self.recovery = adapter.recover(self.engine)
@@ -557,11 +559,22 @@ class Bot:
         adapter = self.adapter
         if adapter is None:
             return {"kind": "none"}
+        capital = self._capital_view()
         if getattr(adapter, "simulated", False):
-            return {"kind": "simulated", **adapter.account()}
+            return {"kind": "simulated", **adapter.account(), "capital": capital}
         collateral = adapter.collateral()
         return {"kind": "live", "usdc": str(collateral) if collateral is not None else None,
-                "funder": self.config.funder}
+                "funder": self.config.funder, "capital": capital}
+
+    def _capital_view(self) -> dict | None:
+        """What the bot is sized from, when TRADING_CAPITAL is set."""
+        engine = self.engine
+        equity = engine.equity()
+        if equity is None:
+            return None
+        return {"capital": str(engine.config.trading_capital), "equity": str(equity),
+                "realized": str(engine.risk_state.realized_total), "next_split": str(engine.mint_size()),
+                "stopped": engine.drawdown_breached()}
 
     def status_snapshot(self) -> dict:
         return {

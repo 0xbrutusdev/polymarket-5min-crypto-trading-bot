@@ -340,6 +340,7 @@ class TerminalState:
         won, sold = self.book.sold_winner()
         return {"realized": round(realized, 4), "unrealized": round(open_marked, 4),
                 "total": round(realized + open_marked, 4), "today": round(float(today), 4), "day": day,
+                "since_reset": round(float(self.book.realized_total or 0), 4),
                 "closed": self.book.closed_count(), "volume": round(float(self.book.sold_notional()), 2),
                 "sold_winner_pct": round(float(won / sold), 4) if sold > 0 else None,
                 "mismatches": len(self.book.mismatches())}

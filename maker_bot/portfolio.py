@@ -15,7 +15,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Callable
 
-from maker_bot.config import AppConfig, replace_file
+from maker_bot.config import AppConfig, CapitalPlan, replace_file
 from maker_bot.execution import ClipSchedule, desired_asks, reference_up
 from maker_bot.models import BookTop, DesiredOrder, MarketPosition, Phase, Side, WorkingOrder, window_start_for
 from maker_bot.risk import RiskRefusal, RiskState, check_order, note_order
@@ -51,6 +51,10 @@ OPEN_PHASES = frozenset({Phase.QUOTING, Phase.FLATTEN_PENDING, Phase.REDEEM_PEND
 # does not retry these on its own: local inventory may not match the chain,
 # and a blind retry could double-book. They stay HALTED for an operator.
 CHAIN_FAILURES = frozenset({"SPLIT_FAILED", "MERGE_FAILED", "REDEEM_FAILED"})
+
+# Risk refusals that mean "stop trading", as opposed to "this one order is
+# wrong". On these the ask already resting on that outcome is pulled too.
+HARD_STOPS = frozenset({"MAX_DAILY_LOSS", "MAX_DRAWDOWN", "MAX_OPEN_MARKETS", "MAX_TOTAL_EXPOSURE"})
 
 # Finished windows are dropped from memory and from the state file after this
 # many windows (two hours). Everything about them is in the decision log. A
@@ -212,17 +216,57 @@ class Engine:
             return
         market.pnl_booked = True
         self.risk_state.realized_pnl_today += market.cash
+        self.risk_state.realized_total += market.cash
         self._log({"event": "cycle_closed", "slug": market.slug, "cash": str(market.cash),
                    "proceeds": str(market.proceeds), "sold_up": str(market.sold_up), "sold_down": str(market.sold_down),
                    "merged": str(market.merged), "redeemed": str(market.redeemed),
                    "split_size": str(market.split_size), "winner": market.winner,
-                   "realized_today": str(self.risk_state.realized_pnl_today), "day": self.pnl_day})
+                   "realized_today": str(self.risk_state.realized_pnl_today),
+                   "realized_total": str(self.risk_state.realized_total), "day": self.pnl_day})
         gap = cash_identity_gap(market)
         if gap != 0:
             self._log({"event": "pnl_mismatch", "slug": market.slug, "gap": str(gap), "cash": str(market.cash)})
 
     def daily_loss_breached(self) -> bool:
         return self.risk_state.realized_pnl_today <= -self.config.risk.max_daily_loss
+
+    def drawdown_breached(self) -> bool:
+        """The total realised loss has reached `max_drawdown`. Unlike the
+        daily limit this does not clear at midnight."""
+        limit = self.config.risk.max_drawdown
+        return limit > 0 and self.risk_state.realized_total <= -limit
+
+    def equity(self) -> Decimal | None:
+        """Trading capital plus everything realised since the account was
+        reset. None when no TRADING_CAPITAL is set."""
+        capital = self.config.trading_capital
+        return None if capital is None else capital + self.risk_state.realized_total
+
+    def free_capital(self) -> Decimal | None:
+        """What the account should hold in USDC right now: equity less the
+        cash still out in windows that have not closed (their split, net of
+        what they have sold, merged and redeemed so far). A window halted
+        with tokens stranded on-chain keeps its cash out here, although it
+        no longer counts toward the open markets."""
+        equity = self.equity()
+        if equity is None:
+            return None
+        return equity + sum((m.cash for m in list(self.markets.values()) if not m.pnl_booked), Decimal("0"))
+
+    def mint_size(self) -> Decimal:
+        """Complete sets to mint for the next window.
+
+        Without TRADING_CAPITAL: the configured split. With it, the split
+        also has to fit what the account is worth now, so it shrinks after
+        losses instead of being refused for lack of collateral: at most a
+        third of equity less the reserve, and never more than the free USDC.
+        The configured split stays the ceiling; profits do not raise it.
+        """
+        amount = split_amount(self.config.strategy)
+        equity = self.equity()
+        if equity is None:
+            return amount
+        return min(amount, CapitalPlan.split_for(equity), CapitalPlan.lots(self.free_capital() or Decimal("0")))
 
     def step(
         self,
@@ -405,10 +449,15 @@ class Engine:
     def _split(self, market: MarketPosition, now: int) -> Action:
         if market.split_submitted:
             return Action("SPLIT_SKIPPED", market.slug, {"reason": "already_split"})
-        amount = split_amount(self.config.strategy)
         # A split mints `amount` of each outcome and spends `amount` USDC.
         if self.daily_loss_breached():
             return self.halt(market, "MAX_DAILY_LOSS")
+        if self.drawdown_breached():
+            return self.halt(market, "MAX_DRAWDOWN")
+        amount = self.mint_size()
+        if amount < self.config.strategy.min_order_size:
+            # Not even one minimum order's worth of capital is free.
+            return self.halt(market, "CAPITAL_TOO_LOW")
         if amount > self.config.risk.max_position_per_outcome:
             return self.halt(market, "MAX_POSITION")
         if self.open_count() >= self.config.risk.max_open_markets:
@@ -420,7 +469,7 @@ class Engine:
         market.up += amount
         market.down += amount
         market.cash -= amount
-        self._transition(market, Phase.QUOTING, "split_750")
+        self._transition(market, Phase.QUOTING, "split")
         detail = {
             "size": str(amount),
             "lead_seconds": market.start - now,
@@ -606,6 +655,11 @@ class Engine:
                     }
                 )
                 actions.append(Action("RISK_REFUSE", market.slug, {"reason": refusal.reason, "outcome": order.outcome}))
+                if refusal.reason in HARD_STOPS:
+                    # A limit that stops trading also takes down what is
+                    # already resting; refusing only the replacement left the
+                    # old ask on the book, unpriced, until the window closed.
+                    self._withdraw(market, live, order.outcome, refusal.reason.lower(), actions)
                 continue
             order.risk_checks = checks
             current = live.get(order.outcome)
@@ -790,6 +844,8 @@ class Engine:
         payload = {
             "pnl_day": self.pnl_day,
             "realized_pnl_today": str(self.risk_state.realized_pnl_today),
+            "realized_total": str(self.risk_state.realized_total),
+            "capital_basis": "" if self.config.trading_capital is None else str(self.config.trading_capital),
             "markets": [
                 {
                     "slug": market.slug,
@@ -862,6 +918,16 @@ class Engine:
             ) from None
         self.pnl_day = str(payload.get("pnl_day") or "")
         self.risk_state.realized_pnl_today = Decimal(str(payload.get("realized_pnl_today") or "0"))
+        self.risk_state.realized_total = Decimal(str(payload.get("realized_total") or "0"))
+        basis = "" if self.config.trading_capital is None else str(self.config.trading_capital)
+        saved_basis = payload.get("capital_basis")
+        if saved_basis is not None and saved_basis != basis and self.risk_state.realized_total != 0:
+            # TRADING_CAPITAL was changed (a deposit, a withdrawal, a new
+            # budget). The new figure is what the account holds now, so the
+            # PnL measured against the old one no longer applies.
+            self._log({"event": "capital_changed", "slug": "", "from": saved_basis, "to": basis,
+                       "realized_total_cleared": str(self.risk_state.realized_total)})
+            self.risk_state.realized_total = Decimal("0")
         for row in payload.get("markets", []):
             market = MarketPosition(
                 slug=row["slug"],

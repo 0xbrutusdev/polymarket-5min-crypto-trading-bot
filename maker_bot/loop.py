@@ -365,7 +365,8 @@ def _run_live_locked(config: AppConfig, stop: threading.Event | None, quiet: boo
         collateral = None
         if not quiet:
             print(f"collateral check skipped: {_redact(str(exc))}", flush=True)
-    problems = live_preflight(config, collateral=collateral, open_markets=engine.open_count())
+    problems = live_preflight(config, collateral=collateral, open_markets=engine.open_count(),
+                              expected=engine.free_capital())
     if problems:
         raise LiveTradingDisabled("; ".join(problems))
     from maker_bot.liveadapter import LiveExecutionAdapter
@@ -568,6 +569,7 @@ def _unbook(engine: Engine, market) -> None:
     reduced, leaving the day's PnL too high and the daily loss limit late."""
     if market.pnl_booked:
         engine.risk_state.realized_pnl_today -= market.cash
+        engine.risk_state.realized_total -= market.cash
         market.pnl_booked = False
 
 

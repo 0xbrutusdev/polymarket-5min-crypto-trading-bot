@@ -449,6 +449,11 @@
     } else {
       tile(host, 'Account', '-', 'not connected');
     }
+    if (a.capital) {
+      const c = a.capital;
+      tile(host, 'Trading capital', fmt(c.equity), c.stopped ? 'drawdown stop reached: not trading'
+        : 'of ' + fmt(c.capital, 0) + ' set, next split ' + fmt(c.next_split, 0), c.stopped ? 'neg' : '');
+    }
     tile(host, 'Total PnL', signed(p.total), 'realized + open marked', signCls(p.total));
     tile(host, 'Realized', signed(p.realized), (p.closed ?? 0) + ' settled windows', signCls(p.realized));
     tile(host, 'Open, marked', signed(p.unrealized), 'pairs at 1, excess at bid', signCls(p.unrealized));
@@ -545,6 +550,7 @@
     const meters = [
       ['Exposure, USDC', n(S.f.exposure), n(risk.max_total_exposure), 0],
       ['Loss today, USDC', Math.max(0, -n(p.today)), n(risk.max_daily_loss), 2],
+      ...(n(risk.max_drawdown) > 0 ? [['Total loss (drawdown stop), USDC', Math.max(0, -n(p.since_reset)), n(risk.max_drawdown), 2]] : []),
       ['Open markets', open.length, n(risk.max_open_markets), 0],
       ['Largest position, shares', biggest, n(risk.max_position_per_outcome), 0],
     ];

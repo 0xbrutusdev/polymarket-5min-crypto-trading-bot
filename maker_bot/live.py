@@ -121,7 +121,13 @@ def read_collateral(config: AppConfig) -> Decimal:
     return Decimal(str(raw or "0")) / Decimal("1000000")
 
 
-def live_preflight(config: AppConfig, *, collateral: Decimal | None, open_markets: int) -> list[str]:
+# Slack between the wallet and the bot's own books before the start is
+# refused (rounding in fills and merges).
+CAPITAL_TOLERANCE = Decimal("1")
+
+
+def live_preflight(config: AppConfig, *, collateral: Decimal | None, open_markets: int,
+                   expected: Decimal | None = None) -> list[str]:
     """Reasons the live loop must not start. Empty means go.
 
     Quoting off the Polymarket touch (QUOTE_MODE=touch, or FAIR_EDGE=0)
@@ -131,6 +137,12 @@ def live_preflight(config: AppConfig, *, collateral: Decimal | None, open_market
     ALLOW_TOUCH_QUOTING=YES until the simulation comparison passes. A split the
     funder cannot pay for reverts on the relayer and halts the window, so an
     empty wallet is refused unless there are open markets left to unwind.
+
+    With TRADING_CAPITAL set, every mint is sized from the capital plus the
+    PnL realised so far. `expected` is that figure (the engine's free
+    capital; the capital itself for an account that has not traded). A
+    wallet holding less would have every third mint refused, so the start is
+    refused instead, with what to change.
     """
     problems: list[str] = []
     touch = config.strategy.quote_mode == "touch" or config.strategy.fair_edge <= 0
@@ -139,6 +151,13 @@ def live_preflight(config: AppConfig, *, collateral: Decimal | None, open_market
                         "live; set ALLOW_TOUCH_QUOTING=YES to opt in")
     if collateral is not None and collateral < config.strategy.split_size and open_markets == 0:
         problems.append(f"collateral {collateral.quantize(Decimal('0.01'))} USDC is below SPLIT_SIZE {config.strategy.split_size}")
+    if config.trading_capital is not None and collateral is not None and open_markets == 0:
+        needed = config.trading_capital if expected is None else expected
+        if collateral < needed - CAPITAL_TOLERANCE:
+            problems.append(f"collateral {collateral.quantize(Decimal('0.01'))} USDC is below the "
+                            f"{needed.quantize(Decimal('0.01'))} USDC the bot is sized for (TRADING_CAPITAL "
+                            f"{config.trading_capital} and the PnL so far); fund the wallet or set TRADING_CAPITAL "
+                            "to what it holds")
     return problems
 
 
@@ -149,6 +168,8 @@ def account_report(config: AppConfig | None = None) -> list[str]:
         f"mode {config.trading_mode.value}",
         f"confirm {'yes' if os.environ.get('LIVE_TRADING_CONFIRM') == 'YES' else 'no'}",
         f"signature_type {config.signature_type}",
+        f"capital {config.trading_capital if config.trading_capital is not None else 'not set'}"
+        f"  exposure cap {config.risk.max_total_exposure}  daily loss cap {config.risk.max_daily_loss}",
         f"strategy split {config.strategy.split_size} lead {config.strategy.split_lead_seconds}s redeem {config.strategy.redeem_delay_seconds}s merge {config.strategy.flatten_delay_seconds}s",
     ]
     private_key = os.environ.get("POLYMARKET_PRIVATE_KEY") or ""
