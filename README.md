@@ -1,4 +1,4 @@
-# maker-bot: Polymarket market maker bot, reverse engineered from [a public account](https://polymarket.com/profile/0x1dd2a69e73ba444ecd5d87f0073d51a670ad51c2)
+# maker-bot: Polymarket market maker bot
 
 <div align="center">
 
@@ -8,12 +8,6 @@
 [![Mode](https://img.shields.io/badge/default-simulation-16a34a.svg?style=flat-square)](#quick-start)
 [![Orders](https://img.shields.io/badge/orders-post--only-6e40c9.svg?style=flat-square)](#how-the-asks-are-priced)
 [![Venue](https://img.shields.io/badge/venue-Polymarket-1f6feb.svg?style=flat-square)](https://polymarket.com)
-
-> **One window. Two post-only asks. Nothing is sent until live mode is armed.**
-> Mint a complete set, rest a sell on Up and a sell on Down, merge what is left, redeem the unpaired winner.
-This repo is an independent bot. Its rules were reverse engineered from the public activity of the Polymarket account [0x1dd2...51c2](https://polymarket.com/profile/0x1dd2a69e73ba444ecd5d87f0073d51a670ad51c2) (`0x1dd2a69e73ba444ecd5d87f0073d51a670ad51c2`): when it mints, how big the clips are, where the asks sit, and when it merges and redeems. That address is a reference tape. It is not this repo's wallet, and this project is not affiliated with that account.
-
-<br/>
 
 **[Quick start](#quick-start) · [The window](#the-window) · [Pricing](#how-the-asks-are-priced) · [Engine](#engine) · [Safety](#safety) · [Run](#run) · [Configuration](#configuration)**
 
@@ -282,19 +276,6 @@ python -m maker_bot.audit calibrate
 
 The first `audit` run freezes the window list in `data/backtest/audit-dataset.json`; later tables use those same windows. A change is adopted only if it passes the rule in `maker_bot/audit.py` on the test set under both conservative fill models. The objective is cash plus `--rebate-bps` (default `MAKER_REBATE_BPS`), with the rebate reported separately, and every table ends with the reference account's own row. The Oct 2026 results are in `docs/audit-2026-10.md`.
 
-### Reference account
-
-[The reference account](https://polymarket.com/profile/0x1dd2a69e73ba444ecd5d87f0073d51a670ad51c2) is the public account this strategy was reconstructed from. It is not operated by this repo. `maker_bot/reference.py` reads that account's public activity only (cached under `data/reference/`), rebuilds every window it traded, and lines those fills up next to a replay of this bot on the same windows.
-
-```bash
-python -m maker_bot.reference fetch --days 10
-python -m maker_bot.reference profile --windows-json data/reference/windows.json
-python -m maker_bot.reference align --queue 250 --lag 1
-python -m maker_bot.reference simcompare --log data/backtest/ab-touch/sim/decisions.jsonl --baseline data/backtest/ab-baseline/sim/decisions.jsonl
-```
-
-`simcompare` scores a simulation log against the account on the windows both settled: volume, one-sided windows, matched-pair versus leftover PnL, late-fill share, sold-winner, PnL by price and by minute, and (with `--baseline`) the paired improvement over another log. It ends with the checks a default change has to pass. The Oct 2026 comparison is in `docs/reference-gap-2026-10.md`.
-
 ### Tests
 
 ```bash
@@ -311,6 +292,7 @@ Defaults are the policy above. Set any of these in the environment or in `maker_
 | --- | --- | --- |
 | `TRADING_MODE` | `SIMULATION` | `SIMULATION` or `LIVE` |
 | `LIVE_TRADING_CONFIRM` | unset | Must be `YES` before any send |
+| `TRADING_CAPITAL` | unset | USDC the bot trades with, in both modes. Sets `SIM_STARTING_BALANCE` to it, `SPLIT_SIZE` to a third of it less a 10% reserve (in 5-share lots), `MAX_TOTAL_EXPOSURE` to it, `MAX_POSITION` to the split, `MAX_DAILY_LOSS` to 20% of it, `MAX_DRAWDOWN` to 25% of it and `MAX_OPEN_MARKETS` to 3. Any of those set explicitly wins. `200` gives split 60, daily loss 40, drawdown stop 50. Each mint is then sized from the capital plus the PnL realised so far, so it shrinks after losses and never exceeds `SPLIT_SIZE`. In LIVE the start is refused if the wallet holds less. After a deposit or withdrawal, set it to what the wallet holds |
 | `SPLIT_SIZE` | `750` | Complete sets minted per window |
 | `SPLIT_LEAD_SECONDS` | `293` | How early the next window is minted |
 | `MIN_SPLIT_LEAD_SECONDS` | `90` | Late-start floor; after this, skip the window |
@@ -354,6 +336,7 @@ Defaults are the policy above. Set any of these in the environment or in `maker_
 | `MAX_POSITION` | `800` | Shares per outcome |
 | `MAX_ORDER_SIZE` | `20` | Shares per order |
 | `MAX_DAILY_LOSS` | `1000` | Halt new orders after this realised loss |
+| `MAX_DRAWDOWN` | `0` | Total realised loss, across days, after which nothing is minted or quoted. Does not reset at midnight; `--init` or a changed `TRADING_CAPITAL` clears it. `0` = off |
 | `MAX_TOTAL_EXPOSURE` | `3000` | Gross exposure cap |
 | `MAX_OPEN_MARKETS` | `8` | Markets that may be open at once |
 | `MAX_ORDER_RATE` | `40` | Orders per 10 seconds |

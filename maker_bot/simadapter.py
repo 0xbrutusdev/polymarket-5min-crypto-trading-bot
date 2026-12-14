@@ -147,6 +147,21 @@ class SimulatedExecutionAdapter:
             except ValueError:
                 saved = {}
             self._pending_loaded = list(saved.get("pending_chain") or [])
+        wanted = self.sim.starting_balance
+        if ledger.starting_balance != wanted:
+            # The configured balance (TRADING_CAPITAL / SIM_STARTING_BALANCE)
+            # changed since this account was saved. A flat account restarts
+            # at the new figure; one still holding tokens is left alone, and
+            # says so, because its balance cannot be restated mid-window.
+            if not ledger.positions() and not self._pending_loaded:
+                ledger._note(self._clock(), "REBASE", "", wanted - ledger.usdc,
+                             f"starting balance {ledger.starting_balance} -> {wanted}")
+                ledger.starting_balance = wanted
+                ledger.usdc = wanted
+            else:
+                self.errors.append(f"simulated account was started with {ledger.starting_balance} USDC, the config now "
+                                   f"says {wanted}; it holds open positions, so the old balance is kept. Restart once "
+                                   "they have closed, or start with --init")
         return ledger
 
     def recover(self, engine: Any) -> dict:

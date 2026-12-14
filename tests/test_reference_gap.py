@@ -303,3 +303,32 @@ def test_with_the_default_clamp_no_single_fill_takes_the_pair_past_five_shares(t
     engine.apply_fill(up, Decimal("5"), Decimal("0.52"), ts=BASE + 3)
     again = [a.detail["outcome"] for a in engine._refresh_quotes(m, BASE + 4, book(BASE + 4), None) if a.kind == "PLACE"]
     assert "Up" not in again and m.down - m.up == Decimal("5")
+
+
+def test_trading_capital_derives_every_capital_limit(monkeypatch, sim_env):
+    monkeypatch.setenv("TRADING_CAPITAL", "200")
+    config = load_config()
+    assert config.trading_capital == Decimal("200")
+    assert config.simulation.starting_balance == Decimal("200")
+    assert config.strategy.split_size == Decimal("60")  # 3 windows x 60 fit in 200 with a 10% reserve
+    assert config.risk.max_total_exposure == Decimal("200")
+    assert config.risk.max_position_per_outcome == Decimal("60")
+    assert config.risk.max_order_size == Decimal("20")
+    assert config.risk.max_daily_loss == Decimal("40.00")
+    assert config.risk.max_open_markets == 3
+    monkeypatch.setenv("TRADING_MODE", "LIVE")
+    assert load_config().risk.max_total_exposure == Decimal("200")  # the same caps in live
+    monkeypatch.setenv("MAX_DAILY_LOSS", "25")
+    assert load_config().risk.max_daily_loss == Decimal("25")  # an explicit limit still wins
+
+
+def test_trading_capital_too_small_for_a_minimum_split(monkeypatch, sim_env):
+    monkeypatch.setenv("TRADING_CAPITAL", "10")
+    with pytest.raises(SystemExit, match="TRADING_CAPITAL"):
+        load_config()
+
+
+def test_without_trading_capital_the_policy_defaults_stand(sim_env):
+    config = load_config()
+    assert config.trading_capital is None and config.strategy.split_size == Decimal("750")
+    assert config.simulation.starting_balance == Decimal("5000")

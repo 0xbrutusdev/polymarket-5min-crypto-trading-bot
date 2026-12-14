@@ -197,6 +197,10 @@ class RiskConfig:
     max_position_per_outcome: Decimal = Decimal("800")
     max_order_size: Decimal = Decimal("20")
     max_daily_loss: Decimal = Decimal("1000")
+    # Total realised loss, across days, after which nothing new is minted or
+    # quoted until an operator resets the account (--init) or raises this.
+    # The daily limit resets at midnight UTC; this one does not. 0 = off.
+    max_drawdown: Decimal = Decimal("0")
     max_total_exposure: Decimal = Decimal("3000")
     max_open_markets: int = 8
     max_orders_per_10s: int = 40
@@ -277,6 +281,8 @@ class AppConfig:
     signature_type: int = 3
     polygon_rpc: str = ""
     simulation: SimulationConfig = field(default_factory=SimulationConfig)
+    # Set from TRADING_CAPITAL; None when the limits are configured one by one.
+    trading_capital: Decimal | None = None
 
     @property
     def live_enabled(self) -> bool:
@@ -311,8 +317,69 @@ def load_env_file(path: Path | None = None) -> None:
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 
+@dataclass(frozen=True)
+class CapitalPlan:
+    """Every capital-dependent limit, derived from one trading capital figure.
+
+    Up to three windows hold collateral at once (next minted, current quoting,
+    previous awaiting merge), so a split is a third of the capital less a 10%
+    reserve, rounded down to whole 5-share lots. Exposure is capped at the
+    capital itself, so a fourth mint can never be paid for out of it.
+    """
+
+    capital: Decimal
+    split_size: Decimal
+    max_total_exposure: Decimal
+    max_position_per_outcome: Decimal
+    max_order_size: Decimal
+    max_daily_loss: Decimal
+    max_drawdown: Decimal
+    max_open_markets: int = 3
+
+    CONCURRENT_WINDOWS = 3
+    RESERVE = Decimal("0.10")
+    DAILY_LOSS_FRACTION = Decimal("0.20")
+    DRAWDOWN_FRACTION = Decimal("0.25")
+    LOT = Decimal("5")
+
+    @classmethod
+    def split_for(cls, equity: Decimal) -> Decimal:
+        """The largest split, in whole lots, that three open windows can pay
+        for out of `equity` with the reserve left over."""
+        if equity <= 0:
+            return Decimal("0")
+        return (equity * (1 - cls.RESERVE) / cls.CONCURRENT_WINDOWS // cls.LOT) * cls.LOT
+
+    @classmethod
+    def lots(cls, amount: Decimal) -> Decimal:
+        return (max(amount, Decimal("0")) // cls.LOT) * cls.LOT
+
+    @classmethod
+    def from_capital(cls, capital: Decimal) -> "CapitalPlan":
+        if not capital.is_finite() or capital <= 0:
+            raise SystemExit(f"TRADING_CAPITAL must be a positive amount of USDC, got {capital}")
+        split = cls.split_for(capital)
+        if split < StrategyConfig.min_order_size:
+            minimum = StrategyConfig.min_order_size * cls.CONCURRENT_WINDOWS / (1 - cls.RESERVE)
+            raise SystemExit(f"TRADING_CAPITAL {capital} is too small; it needs at least "
+                             f"{minimum.quantize(Decimal('0.01'))} USDC for a {StrategyConfig.min_order_size}-share split")
+        return cls(
+            capital=capital,
+            split_size=split,
+            max_total_exposure=capital,
+            max_position_per_outcome=split,
+            max_order_size=min(Decimal(max(StrategyConfig.clip_sizes)), split),
+            max_daily_loss=(capital * cls.DAILY_LOSS_FRACTION).quantize(Decimal("0.01")),
+            max_drawdown=(capital * cls.DRAWDOWN_FRACTION).quantize(Decimal("0.01")),
+        )
+
+
 def load_config() -> AppConfig:
     load_env_file()
+    # TRADING_CAPITAL sets the defaults of every capital-dependent limit (and
+    # the simulated starting balance); an explicit variable still overrides one.
+    raw_capital = os.environ.get("TRADING_CAPITAL", "").strip()
+    plan = CapitalPlan.from_capital(Decimal(raw_capital)) if raw_capital else None
     raw_mode = os.environ.get("TRADING_MODE", "SIMULATION").strip().upper()
     try:
         mode = TradingMode(raw_mode)
@@ -339,10 +406,10 @@ def load_config() -> AppConfig:
     if lean_clamp and 0 < lean_cap < defaults.min_order_size:
         raise SystemExit(f"LEAN_SIZE_CLAMP needs MAX_LEAN_SHARES >= {defaults.min_order_size}, got {lean_cap}; "
                          "a smaller cap leaves no clip that fits")
-    return AppConfig(
+    config = AppConfig(
         trading_mode=mode,
         strategy=StrategyConfig(
-            split_size=_decimal("SPLIT_SIZE", "750"),
+            split_size=_decimal("SPLIT_SIZE", str(plan.split_size) if plan else "750"),
             split_lead_seconds=_int("SPLIT_LEAD_SECONDS", defaults.split_lead_seconds),
             min_split_lead_seconds=_int("MIN_SPLIT_LEAD_SECONDS", defaults.min_split_lead_seconds),
             redeem_delay_seconds=_int("REDEEM_DELAY_SECONDS", defaults.redeem_delay_seconds),
@@ -370,11 +437,12 @@ def load_config() -> AppConfig:
             underdog_min_price=_decimal("UNDERDOG_MIN_PRICE", str(defaults.underdog_min_price)),
         ),
         risk=RiskConfig(
-            max_position_per_outcome=_decimal("MAX_POSITION", "800"),
-            max_order_size=_decimal("MAX_ORDER_SIZE", "20"),
-            max_daily_loss=_decimal("MAX_DAILY_LOSS", "1000"),
-            max_total_exposure=_decimal("MAX_TOTAL_EXPOSURE", "3000"),
-            max_open_markets=_int("MAX_OPEN_MARKETS", 8),
+            max_position_per_outcome=_decimal("MAX_POSITION", str(plan.max_position_per_outcome) if plan else "800"),
+            max_order_size=_decimal("MAX_ORDER_SIZE", str(plan.max_order_size) if plan else "20"),
+            max_daily_loss=_decimal("MAX_DAILY_LOSS", str(plan.max_daily_loss) if plan else "1000"),
+            max_drawdown=_decimal("MAX_DRAWDOWN", str(plan.max_drawdown) if plan else "0"),
+            max_total_exposure=_decimal("MAX_TOTAL_EXPOSURE", str(plan.max_total_exposure) if plan else "3000"),
+            max_open_markets=_int("MAX_OPEN_MARKETS", plan.max_open_markets if plan else 8),
             max_orders_per_10s=_int("MAX_ORDER_RATE", 40),
             max_retry_count=_int("MAX_RETRY_COUNT", 3),
             stale_data_timeout_seconds=_int("STALE_DATA_TIMEOUT", 5),
@@ -389,8 +457,9 @@ def load_config() -> AppConfig:
         funder=os.environ.get("POLYMARKET_FUNDER", "").strip(),
         signature_type=_int("POLYMARKET_SIGNATURE_TYPE", 3),
         polygon_rpc=os.environ.get("POLYGON_RPC", "").strip(),
+        trading_capital=plan.capital if plan else None,
         simulation=SimulationConfig(
-            starting_balance=_decimal("SIM_STARTING_BALANCE", str(sim_defaults.starting_balance)),
+            starting_balance=_decimal("SIM_STARTING_BALANCE", str(plan.capital if plan else sim_defaults.starting_balance)),
             place_latency_ms=_int("SIM_PLACE_LATENCY_MS", sim_defaults.place_latency_ms),
             cancel_latency_ms=_int("SIM_CANCEL_LATENCY_MS", sim_defaults.cancel_latency_ms),
             latency_jitter=_decimal("SIM_LATENCY_JITTER", str(sim_defaults.latency_jitter)),
@@ -404,6 +473,29 @@ def load_config() -> AppConfig:
             seed=_int("SIM_SEED", sim_defaults.seed),
         ),
     )
+    _check_sizes(config, plan)
+    return config
+
+
+def _check_sizes(config: AppConfig, plan: CapitalPlan | None) -> None:
+    """Refuse a start whose sizes contradict each other. Each of these used to
+    start cleanly and then halt every window at the mint, one line in the log."""
+    split, risk = config.strategy.split_size, config.risk
+    if split < config.strategy.min_order_size:
+        raise SystemExit(f"SPLIT_SIZE {split} is below the venue's minimum order of {config.strategy.min_order_size} shares")
+    if plan is not None and split > plan.split_size:
+        raise SystemExit(f"SPLIT_SIZE {split} is more than TRADING_CAPITAL {plan.capital} can fund: three windows are open "
+                         f"at once, so the largest split is {plan.split_size}. Lower SPLIT_SIZE or leave it unset")
+    if split > risk.max_position_per_outcome:
+        raise SystemExit(f"SPLIT_SIZE {split} exceeds MAX_POSITION {risk.max_position_per_outcome}; no window could be minted")
+    if split > risk.max_total_exposure:
+        raise SystemExit(f"SPLIT_SIZE {split} exceeds MAX_TOTAL_EXPOSURE {risk.max_total_exposure}; no window could be minted")
+    if risk.max_open_markets < 1:
+        raise SystemExit(f"MAX_OPEN_MARKETS must be at least 1, got {risk.max_open_markets}")
+    if risk.max_daily_loss <= 0:
+        raise SystemExit(f"MAX_DAILY_LOSS must be positive, got {risk.max_daily_loss}; at 0 the bot is stopped before it starts")
+    if risk.max_drawdown < 0:
+        raise SystemExit(f"MAX_DRAWDOWN must be 0 (off) or positive, got {risk.max_drawdown}")
 
 
 def replace_file(scratch: "os.PathLike[str] | str", target: "os.PathLike[str] | str") -> None:

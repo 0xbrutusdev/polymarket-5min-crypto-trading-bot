@@ -101,6 +101,8 @@ class Book:
     # Last `health` record from the loop, and when the log last moved.
     health: dict = field(default_factory=dict)
     realized_today: Decimal | None = None
+    # Realised since the account was reset; what the drawdown stop reads.
+    realized_total: Decimal | None = None
     _pending: dict[tuple[str, str, str], dict] = field(default_factory=dict)
     _acked_orders: set[str] = field(default_factory=set)
 
@@ -132,6 +134,8 @@ class Book:
             return
         if event == "cycle_closed":
             self.realized_today = _dec(record.get("realized_today"))
+            if record.get("realized_total") is not None:
+                self.realized_total = _dec(record.get("realized_total"))
             if market is not None:
                 market.booked_cash = _dec(record.get("cash"))
                 if record.get("winner"):

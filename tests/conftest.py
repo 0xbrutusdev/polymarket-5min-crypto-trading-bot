@@ -101,5 +101,8 @@ def sim_env(monkeypatch, tmp_path):
     monkeypatch.setenv("TRADING_MODE", "SIMULATION")
     monkeypatch.delenv("LIVE_TRADING_CONFIRM", raising=False)
     monkeypatch.setenv("BOT_DATA_DIR", str(tmp_path / "data"))
+    # The developer's own maker_bot/.env must not leak into the tests.
+    monkeypatch.setattr("maker_bot.config.load_env_file", lambda path=None: None)
+    monkeypatch.delenv("TRADING_CAPITAL", raising=False)
     monkeypatch.chdir(tmp_path)
     yield

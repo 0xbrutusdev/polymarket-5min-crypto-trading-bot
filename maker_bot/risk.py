@@ -15,6 +15,10 @@ from maker_bot.models import MarketPosition, Side
 @dataclass
 class RiskState:
     realized_pnl_today: Decimal = Decimal("0")
+    # Realised PnL of every closed cycle since the account was last reset.
+    # Does not roll over at midnight; the drawdown stop and the capital-based
+    # mint size read it.
+    realized_total: Decimal = Decimal("0")
     orders_in_window: list[int] = field(default_factory=list)
     emergency_stop: bool = False
     data_stale: bool = False
@@ -59,6 +63,8 @@ def check_order(
         raise RiskRefusal("STALE_DATA")
     if state.realized_pnl_today <= -risk.max_daily_loss:
         raise RiskRefusal("MAX_DAILY_LOSS")
+    if risk.max_drawdown > 0 and state.realized_total <= -risk.max_drawdown:
+        raise RiskRefusal("MAX_DRAWDOWN")
     if open_markets > risk.max_open_markets:
         raise RiskRefusal("MAX_OPEN_MARKETS")
     if gross_exposure > risk.max_total_exposure:
