@@ -7,9 +7,7 @@ that signs.
 
 from __future__ import annotations
 
-import json
 import os
-import urllib.request
 from decimal import Decimal
 from typing import Callable
 
@@ -77,22 +75,9 @@ def _eoa_address(private_key: str) -> str:
 
 
 def _funder_owner(rpc: str, funder: str) -> str | None:
-    body = json.dumps(
-        {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "eth_call",
-            "params": [{"to": funder, "data": "0x8da5cb5b"}, "latest"],
-        }
-    ).encode("utf-8")
-    request = urllib.request.Request(
-        rpc,
-        data=body,
-        headers={"Content-Type": "application/json", "User-Agent": "maker-bot"},
-    )
-    with urllib.request.urlopen(request, timeout=8) as response:
-        payload = json.loads(response.read().decode("utf-8"))
-    result = str(payload.get("result") or "")
+    from maker_bot.chain import eth_call
+
+    result = eth_call(rpc, funder, "0x8da5cb5b")
     if not result.startswith("0x") or len(result) < 42 or int(result, 16) == 0:
         return None
     return "0x" + result[-40:]

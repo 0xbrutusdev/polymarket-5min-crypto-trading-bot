@@ -10,7 +10,6 @@ import os
 import queue
 import threading
 import time
-import urllib.request
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -302,22 +301,27 @@ class PolymarketVenue:
         private_key = os.environ.get("POLYMARKET_PRIVATE_KEY") or ""
         if not private_key or not config.funder:
             raise GaslessNotConfigured("POLYMARKET_PRIVATE_KEY and POLYMARKET_FUNDER are required")
+        from maker_bot.chain import sdk_environment
+
+        environment = sdk_environment(config.polygon_rpc)
         api_key = load_or_mint_api_key(
             BuilderApiKey,
             RelayerApiKey,
-            lambda: _mint_builder_key(SecureClient, private_key, config.funder),
+            lambda: _mint_builder_key(SecureClient, private_key, config.funder, environment),
         )
         client = SecureClient.create(
             private_key=private_key,
             wallet=config.funder,
             api_key=api_key,
+            environment=environment,
         )
         if not client.is_gasless_ready():
             raise GaslessNotConfigured("the relayer rejected this signer; no order will be sent")
+        ensure_trading_approvals(client)
         cache = Path(config.state_path).parent / "markets.json"
         feed = None
         if os.environ.get("USER_FEED", "1").strip().lower() not in {"0", "false", "no", "off"}:
-            feed = UserFeed(_async_client_factory(private_key, config.funder, client.credentials))
+            feed = UserFeed(_async_client_factory(private_key, config.funder, client.credentials, environment))
             feed.start()
         return cls(client, rpc=config.polygon_rpc, cache_path=cache, feed=feed)
 
@@ -670,19 +674,34 @@ def persist_builder_credentials(
     env_path.write_text("\n".join(out) + "\n", encoding="utf-8")
 
 
-def _async_client_factory(private_key: str, funder: str, credentials) -> Callable[[], Awaitable[Any]]:
+def ensure_trading_approvals(client) -> None:
+    """Grant any missing exchange approval before the first order.
+
+    A deposit wallet that has never traded lacks them, and every order is then
+    refused. The library checks on-chain and skips what is already granted;
+    the grant is a gasless relayer transaction.
+    """
+    try:
+        client.setup_trading_approvals()
+    except Exception as exc:
+        raise GaslessNotConfigured(f"could not confirm trading approvals: {_redact(str(exc))}") from exc
+
+
+def _async_client_factory(private_key: str, funder: str, credentials, environment=None) -> Callable[[], Awaitable[Any]]:
     """Closure for the user feed. The key is captured here, not stored on the feed."""
 
     async def connect():
         from polymarket import AsyncSecureClient
 
-        return await AsyncSecureClient.create(private_key=private_key, wallet=funder, credentials=credentials)
+        kwargs = {} if environment is None else {"environment": environment}
+        return await AsyncSecureClient.create(private_key=private_key, wallet=funder, credentials=credentials, **kwargs)
 
     return connect
 
 
-def _mint_builder_key(client_type, private_key: str, funder: str):
-    bootstrap = client_type.create(private_key=private_key, wallet=funder)
+def _mint_builder_key(client_type, private_key: str, funder: str, environment=None):
+    kwargs = {} if environment is None else {"environment": environment}
+    bootstrap = client_type.create(private_key=private_key, wallet=funder, **kwargs)
     try:
         return bootstrap.create_builder_api_key()
     finally:
@@ -717,15 +736,9 @@ def _first(paginator):
 
 
 def _eth_call_uint(rpc: str, data_hex: str) -> int:
-    body = json.dumps(
-        {"jsonrpc": "2.0", "id": 1, "method": "eth_call", "params": [{"to": CTF_ADDRESS, "data": "0x" + data_hex}, "latest"]}
-    ).encode("utf-8")
-    request = urllib.request.Request(rpc, data=body, headers={"Content-Type": "application/json", "User-Agent": "maker-bot"})
-    with urllib.request.urlopen(request, timeout=8) as response:
-        payload = json.loads(response.read().decode("utf-8"))
-    if "error" in payload:
-        raise RuntimeError(str(payload["error"]))
-    result = str(payload.get("result") or "0x0")
+    from maker_bot.chain import eth_call
+
+    result = eth_call(rpc, CTF_ADDRESS, data_hex) or "0x0"
     return int(result, 16) if result not in ("0x", "") else 0
 
 

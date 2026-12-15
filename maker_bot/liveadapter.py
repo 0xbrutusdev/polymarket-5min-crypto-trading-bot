@@ -31,11 +31,9 @@ live mode.
 
 from __future__ import annotations
 
-import json
 import os
 import threading
 import time
-import urllib.request
 from collections import deque
 from decimal import Decimal
 from typing import Any, Callable
@@ -471,15 +469,9 @@ class LiveExecutionAdapter:
     def _read_token_balance(self, token_id: str) -> Decimal:
         owner = self.config.funder[2:] if self.config.funder.startswith("0x") else self.config.funder
         data = _SEL_BALANCE_OF + owner.lower().rjust(64, "0") + hex(int(token_id))[2:].rjust(64, "0")
-        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "eth_call",
-                           "params": [{"to": CTF_ADDRESS, "data": "0x" + data}, "latest"]}).encode("utf-8")
-        request = urllib.request.Request(self.config.polygon_rpc, data=body,
-                                         headers={"Content-Type": "application/json", "User-Agent": "maker-bot"})
-        with urllib.request.urlopen(request, timeout=8) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-        if "error" in payload:
-            raise RuntimeError(str(payload["error"]))
-        result = str(payload.get("result") or "0x0")
+        from maker_bot.chain import eth_call
+
+        result = eth_call(self.config.polygon_rpc, CTF_ADDRESS, data) or "0x0"
         return Decimal(int(result, 16) if result not in ("0x", "") else 0) / BASE_UNITS
 
     # --- recovery ----------------------------------------------------------------

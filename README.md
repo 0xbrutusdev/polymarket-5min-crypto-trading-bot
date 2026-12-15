@@ -44,6 +44,7 @@ Authenticates and reads collateral. The order loop is a separate flag.
 
 ```bash
 python -m maker_bot.live          # check only
+python -m maker_bot.livetest --yes  # 1 pUSD test: split, post-only order + cancel, merge
 python -m maker_bot.live --run    # signs, only with the three gates below
 ```
 
@@ -182,11 +183,11 @@ Every decision is one JSON line in `data/runtime/sim/decisions.jsonl` or `data/r
 | Stage | Action |
 |---|---|
 | First session | `python -m maker_bot.dashboard` in simulation. Read the health pane: prints are real, queue position is modelled. |
-| Before any send | `python -m maker_bot.live` with no flags. Confirm collateral, funder, and signature type. |
+| Before any send | `python -m maker_bot.live` with no flags. Confirm collateral, funder, and signature type. Then `python -m maker_bot.livetest --yes` once per new account. |
 | First live window | Keep `SPLIT_SIZE` at a size you can lose. Watch the emergency-stop file path. |
 | Ongoing | A change to pricing ships only after `audit` or `simcompare` passes. Defaults stay until then. |
 
-Signature type `3` is the deposit-wallet (POLY_1271) path: the key is the owner EOA, collateral sits in `POLYMARKET_FUNDER`, and the funder is the maker. Splits, merges, and redeems go through Polymarket's gasless relayer and need `POLYMARKET_BUILDER_API_KEY`, `POLYMARKET_BUILDER_SECRET`, and `POLYMARKET_BUILDER_PASSPHRASE`.
+Signature type `3` is the deposit-wallet (POLY_1271) path: the key is the owner EOA, collateral sits in the funder (the deposit wallet), and the funder is the maker. Leave `POLYMARKET_FUNDER` unset and it is derived from the key. Splits, merges, and redeems go through Polymarket's gasless relayer and need `POLYMARKET_BUILDER_API_KEY`, `POLYMARKET_BUILDER_SECRET`, and `POLYMARKET_BUILDER_PASSPHRASE`; the first live start creates them and writes them to `maker_bot/.env`. Each live start also grants any missing exchange approval (gasless), and refuses to start if it cannot.
 
 ---
 
@@ -342,7 +343,9 @@ Defaults are the policy above. Set any of these in the environment or in `maker_
 | `MAX_ORDER_RATE` | `40` | Orders per 10 seconds |
 | `STALE_DATA_TIMEOUT` | `5` | Seconds before a book is too old to quote |
 | `BOT_DATA_DIR` | `data/runtime` | Decision log and state live under `sim/` or `live/` |
-| `POLYGON_RPC` | | Polygon RPC, required for the account check and CTF reads |
+| `POLYGON_RPC` | | Polygon RPC URLs, comma separated, required for the account check and CTF reads |
+| `ALCHEMY_KEYS` | | Alchemy keys, comma separated; each becomes a Polygon endpoint after those in `POLYGON_RPC`. Calls move to the next endpoint when one is rate limited or down |
+| `POLYMARKET_FUNDER` | derived | Deposit wallet holding the collateral. Unset: derived from `POLYMARKET_PRIVATE_KEY` |
 | `USER_FEED` | on | User websocket for fills. Set `0` to poll only |
 
 Risk limits are not part of the measured policy. They sit outside it so a bug cannot scale the strategy without a human change.

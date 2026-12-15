@@ -321,6 +321,25 @@ class AppConfig:
         return str(self.runtime_dir / "orders.jsonl")
 
 
+def _account_endpoints() -> tuple[str, str]:
+    """Polygon RPC list (POLYGON_RPC and ALCHEMY_KEYS, joined) and the funder.
+
+    POLYMARKET_FUNDER wins when set. Otherwise the deposit wallet is derived
+    from POLYMARKET_PRIVATE_KEY, so the key alone identifies the account.
+    """
+    from maker_bot.chain import derive_funder, rpc_urls_from_env
+
+    polygon_rpc = ",".join(rpc_urls_from_env())
+    funder = os.environ.get("POLYMARKET_FUNDER", "").strip()
+    private_key = os.environ.get("POLYMARKET_PRIVATE_KEY", "").strip()
+    if not funder and private_key:
+        try:
+            funder = derive_funder(private_key, polygon_rpc)
+        except Exception:
+            funder = ""
+    return polygon_rpc, funder
+
+
 def load_env_file(path: Path | None = None) -> None:
     """Load maker_bot/.env without overriding variables already set in the process."""
     env_path = path or Path(__file__).resolve().parent / ".env"
@@ -403,6 +422,7 @@ def load_config() -> AppConfig:
     except ValueError as exc:
         raise SystemExit(f"TRADING_MODE must be SIMULATION or LIVE, got {raw_mode!r}") from exc
     base = os.environ.get("BOT_DATA_DIR", "data/runtime")
+    polygon_rpc, funder = _account_endpoints()
     # Simulation writes local mints and demo fills. Live keeps a separate log
     # so those lines are not shown as exchange trades.
     root = os.path.join(base, "live" if mode is TradingMode.LIVE else "sim")
@@ -471,9 +491,9 @@ def load_config() -> AppConfig:
         state_path=os.path.join(root, "state.json"),
         decision_log_path=os.path.join(root, "decisions.jsonl"),
         emergency_stop_path=os.environ.get("EMERGENCY_STOP_FILE", os.path.join(base, "EMERGENCY_STOP")),
-        funder=os.environ.get("POLYMARKET_FUNDER", "").strip(),
+        funder=funder,
         signature_type=_int("POLYMARKET_SIGNATURE_TYPE", 3),
-        polygon_rpc=os.environ.get("POLYGON_RPC", "").strip(),
+        polygon_rpc=polygon_rpc,
         trading_capital=plan.capital if plan else None,
         simulation=SimulationConfig(
             starting_balance=_decimal("SIM_STARTING_BALANCE", str(plan.capital if plan else sim_defaults.starting_balance)),
