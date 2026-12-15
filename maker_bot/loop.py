@@ -268,8 +268,13 @@ def _reconcile_positions(engine: Engine, venue: Venue, now: int, strikes: dict[t
         return 0
     skip = set(getattr(venue, "pending_chain_slugs", lambda: frozenset())())
     if not getattr(venue, "simulated", False):
+        window = engine.config.strategy.window_seconds
         for market in engine.markets.values():
             if any(now - ts < SETTLE_GRACE_SECONDS for ts in market.last_fill_ts.values()):
+                skip.add(market.slug)
+            elif now >= market.start + window:
+                # Nothing trades in a closed window, and the venue redeems the
+                # winning side by itself there, ahead of our merge and redeem.
                 skip.add(market.slug)
     gaps = reconcile_positions(engine, held, skip=frozenset(skip))
     seen: set[tuple[str, str]] = set()

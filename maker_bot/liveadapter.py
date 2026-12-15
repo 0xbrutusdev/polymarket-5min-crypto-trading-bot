@@ -70,6 +70,10 @@ ORPHAN_SWEEP_RETRY_SECONDS = 5.0
 # The exchange cancels every open order of the key ten seconds after the last heartbeat.
 HEARTBEAT_SECONDS = 4.0
 CTF_ADDRESS = "0x4D97DCd97eC945f40cF65F87097ACe5EA0476045"
+# Polymarket V2 position manager. btc-updown-5m markets are "v2": a split
+# mints the outcome shares here (ERC-1155, same balanceOf), and the legacy CTF
+# contract above never holds them.
+POSITION_MANAGER = "0x006F54F7f9A22e0000CC2AB60031000000ae9fEF"
 _SEL_BALANCE_OF = "00fdd58e"  # balanceOf(address,uint256)
 BASE_UNITS = Decimal("1000000")
 
@@ -469,10 +473,19 @@ class LiveExecutionAdapter:
     def _read_token_balance(self, token_id: str) -> Decimal:
         owner = self.config.funder[2:] if self.config.funder.startswith("0x") else self.config.funder
         data = _SEL_BALANCE_OF + owner.lower().rjust(64, "0") + hex(int(token_id))[2:].rjust(64, "0")
-        from maker_bot.chain import eth_call
+        from maker_bot.chain import RpcError, eth_call
 
-        result = eth_call(self.config.polygon_rpc, CTF_ADDRESS, data) or "0x0"
-        return Decimal(int(result, 16) if result not in ("0x", "") else 0) / BASE_UNITS
+        # A token lives in exactly one of the two contracts, depending on the
+        # market's version, so the holding is the sum. The V2 read is the one
+        # that matters today; an error there must not be read as "zero".
+        result = eth_call(self.config.polygon_rpc, POSITION_MANAGER, data) or "0x0"
+        units = int(result, 16) if result not in ("0x", "") else 0
+        try:
+            legacy = eth_call(self.config.polygon_rpc, CTF_ADDRESS, data) or "0x0"
+            units += int(legacy, 16) if legacy not in ("0x", "") else 0
+        except RpcError:
+            pass
+        return Decimal(units) / BASE_UNITS
 
     # --- recovery ----------------------------------------------------------------
 

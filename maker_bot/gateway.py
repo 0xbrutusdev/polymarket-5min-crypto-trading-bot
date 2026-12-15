@@ -27,6 +27,13 @@ from maker_bot.portfolio import Engine
 # gamma's umaResolutionStatus stays empty for these markets and the CLOB
 # `winner` flag lags by a quarter of an hour.
 CTF_ADDRESS = "0x4D97DCd97eC945f40cF65F87097ACe5EA0476045"
+# Polymarket V2 position manager (ERC-1155). btc-updown-5m markets are "v2":
+# their shares are held here, and Polymarket's auto-redeem operator pays the
+# winning side out of it about half a minute after the window closes, before
+# our own merge (+358 s) and redeem (+366 s) are due.
+POSITION_MANAGER = "0x006F54F7f9A22e0000CC2AB60031000000ae9fEF"
+_SEL_BALANCE_OF = "00fdd58e"
+AUTO_REDEEMED = "auto-redeemed"
 _SEL_PAYOUT_DENOMINATOR = "dd34de67"
 _SEL_PAYOUT_NUMERATORS = "0504c814"
 # Give up polling a dead order after this many failed reads.
@@ -351,16 +358,68 @@ class PolymarketVenue:
         """Worker thread: submit the relayer transaction and wait for it to land."""
         kind = payload["kind"]
         condition = payload["condition"]
-        if kind == "SPLIT":
-            handle = self.client.split_position(condition_id=condition, amount=_base_units(payload["size"]))
-        elif kind == "MERGE":
-            handle = self.client.merge_positions(condition_id=condition, amount=_base_units(payload["size"]))
-        elif kind == "REDEEM":
-            handle = self.client.redeem_positions(condition_id=condition)
-        else:
+        if kind not in {"SPLIT", "MERGE", "REDEEM"}:
             raise RuntimeError(f"unsupported action {kind}")
-        outcome = handle.wait()
+        if kind != "SPLIT" and self._venue_redeemed(payload):
+            return AUTO_REDEEMED
+        try:
+            if kind == "SPLIT":
+                handle = self.client.split_position(condition_id=condition, amount=_base_units(payload["size"]))
+            elif kind == "MERGE":
+                handle = self.client.merge_positions(condition_id=condition, amount=_base_units(payload["size"]))
+            else:
+                handle = self.client.redeem_positions(condition_id=condition)
+            outcome = handle.wait()
+        except Exception:
+            # The auto-redeem may have landed between our read and our send.
+            if kind != "SPLIT" and self._venue_redeemed(payload):
+                return AUTO_REDEEMED
+            raise
         return str(outcome.transaction_hash)
+
+    def _held_units(self, token_id: str) -> int | None:
+        """Base units of one outcome token the wallet holds, or None when it cannot be read."""
+        wallet = str(getattr(self.client, "wallet", "") or "")
+        if not self.rpc or not wallet:
+            return None
+        from maker_bot.chain import eth_call
+
+        data = _SEL_BALANCE_OF + wallet[2:].lower().rjust(64, "0") + hex(int(token_id))[2:].rjust(64, "0")
+        try:
+            total = 0
+            for contract in (POSITION_MANAGER, CTF_ADDRESS):
+                result = eth_call(self.rpc, contract, data) or "0x0"
+                total += int(result, 16) if result not in ("0x", "") else 0
+            return total
+        except Exception:
+            return None
+
+    def _venue_redeemed(self, payload: dict) -> bool:
+        """True when Polymarket's auto-redeem already paid what this MERGE or REDEEM would.
+
+        A pair is one winner and one loser, so redeeming the winner returns
+        the same collateral as merging the pair. Only a closed window
+        qualifies, and only when the chain shows it: for a REDEEM the winner
+        balance is gone; for a MERGE one side is gone while the other still
+        covers the merge. Anything else is sent as usual and fails loudly.
+        """
+        try:
+            start = int(str(payload["slug"]).rsplit("-", 1)[1])
+            legs = self._legs(payload["slug"])
+        except Exception:
+            return False
+        if time.time() < start + 300:
+            return False
+        up, down = self._held_units(legs.up), self._held_units(legs.down)
+        if up is None or down is None:
+            return False
+        if payload["kind"] == "REDEEM":
+            winner = payload.get("winner")
+            if winner not in {"Up", "Down"}:
+                return False
+            return (up if winner == "Up" else down) == 0
+        size = _base_units(payload["size"])
+        return min(up, down) == 0 and max(up, down) >= size
 
     def book(self, now: int) -> BookTop | None:
         start = window_start_for(now)
@@ -419,6 +478,11 @@ class PolymarketVenue:
                 result = self._payout(legs)
             except Exception:
                 return False, None
+            if not result[0]:
+                # V2 markets never report on the legacy CTF contract, so its
+                # payoutDenominator stays 0 for them. Gamma's closed flag with
+                # a 0/1 price is the signal there.
+                result = self._gamma_resolution(slug)
         else:
             result = self._gamma_resolution(slug)
         if result[0]:
@@ -428,8 +492,6 @@ class PolymarketVenue:
 
     @staticmethod
     def _monotonic() -> float:
-        import time
-
         return time.monotonic()
 
     def _payout(self, legs: Legs) -> tuple[bool, str | None]:

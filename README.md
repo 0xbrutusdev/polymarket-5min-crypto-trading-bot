@@ -165,6 +165,8 @@ Every decision is one JSON line in `data/runtime/sim/decisions.jsonl` or `data/r
 | **Separate adapters** | Simulation and live are different classes with different files (`sim/`, `live/`). The loop refuses an adapter that does not match the mode. |
 | **Order validation** | Size, tick, price range, post-only crossing, side and a client id are checked before a payload leaves. A replayed id or a second working ask on one side is refused. |
 | **Reconciliation** | Every 30 s the engine's inventory is compared with the venue's (on-chain balances in live, with `POLYGON_RPC`). Two disagreeing reads halt that market with `POSITION_MISMATCH`. |
+| **V2 markets** | btc-updown-5m shares are held in Polymarket's V2 position manager, not the legacy CTF contract, and that is where live balances are read. Resolution comes from gamma's closed flag, because the CTF contract never reports for these markets. |
+| **Auto-redeem** | Polymarket pays the winning side by itself about 30 s after the close, before the merge (+358 s) and redeem (+366 s). Each of those reads the chain first and is skipped when the venue has already paid; closed windows are left out of the position check. |
 | **Restart** | State is written atomically each tick. On start, live cancels every open order on its own markets, including ones the saved state does not know; simulation closes its resting orders and re-queues chain transactions. A corrupt state file refuses to start. |
 | **One instance** | A file lock per data directory. A second bot on the same files exits. |
 | **Rate limits** | New orders are throttled locally and held back after a venue 429. Cancels are never throttled. |
