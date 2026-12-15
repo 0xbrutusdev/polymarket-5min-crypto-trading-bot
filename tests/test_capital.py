@@ -202,3 +202,42 @@ def test_sizes_that_contradict_each_other_are_refused_at_start(monkeypatch, sim_
     monkeypatch.setenv("MAX_TOTAL_EXPOSURE", "500")
     with pytest.raises(SystemExit, match="MAX_TOTAL_EXPOSURE"):
         load_config()
+
+
+def guarded_engine(tmp_path) -> Engine:
+    """The stock guards (fill cooldown, final pause), quoting off the touch."""
+    strategy = StrategyConfig(fair_edge=Decimal("0"), max_lean_shares=Decimal("0"), split_size=Decimal("60"))
+    config = replace(make_config(tmp_path, strategy=strategy))
+    return Engine(config=config, clips=ClipSchedule(config.strategy, seed=1))
+
+
+def test_the_stock_guards_are_on():
+    defaults = StrategyConfig()
+    assert defaults.fill_cooldown_seconds == 10 and defaults.quote_pause_final_seconds == 60
+
+
+def test_a_filled_side_is_not_requoted_until_the_cooldown_has_passed(tmp_path):
+    engine = guarded_engine(tmp_path)
+    step(engine, MINT_AT)
+    step(engine, BASE + 5, book_at(BASE + 5))
+    market = engine.markets[f"btc-updown-5m-{BASE}"]
+    up = next(o for o in market.orders.values() if o.live and o.outcome == "Up")
+    engine.apply_fill(up.order_id, up.size, up.price, ts=BASE + 6)
+    for now in range(BASE + 6, BASE + 16):  # the touch keeps moving; Up stays off the book
+        step(engine, now, book_at(now, "0.55" if now % 2 else "0.56"))
+        assert not any(o.live and o.outcome == "Up" for o in market.orders.values()), now
+        assert any(o.live and o.outcome == "Down" for o in market.orders.values()), now
+    step(engine, BASE + 16, book_at(BASE + 16, "0.57"))
+    assert any(o.live and o.outcome == "Up" for o in market.orders.values())
+
+
+def test_both_asks_are_pulled_for_the_final_minute(tmp_path):
+    engine = guarded_engine(tmp_path)
+    step(engine, MINT_AT)
+    step(engine, BASE + 239, book_at(BASE + 239))
+    assert len(engine.live_orders()) == 2
+    actions = step(engine, BASE + 240, book_at(BASE + 240))
+    assert engine.live_orders() == []
+    assert any(a.kind == "QUOTES_PULLED" and a.detail["reason"] == "final_pause" for a in actions)
+    step(engine, BASE + 280, book_at(BASE + 280))
+    assert engine.live_orders() == []

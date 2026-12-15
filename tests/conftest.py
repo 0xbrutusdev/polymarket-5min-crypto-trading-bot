@@ -20,8 +20,11 @@ BASE = 1_790_144_100
 
 # The engine-mechanics tests drive the engine with a book only (no spot), the
 # way the bot quoted before U6: off the touch, no pair cap. Tests of the fair
-# value and the cap pass their own `strategy`.
-TOUCH_QUOTING = StrategyConfig(fair_edge=Decimal("0"), max_lean_shares=Decimal("0"))
+# value and the cap pass their own `strategy`. The fill cooldown and the final
+# pause are off here too: these tests fill and requote on consecutive seconds
+# and through the close. test_capital.py covers both guards.
+TOUCH_QUOTING = StrategyConfig(fair_edge=Decimal("0"), max_lean_shares=Decimal("0"), fill_cooldown_seconds=0,
+                               quote_pause_final_seconds=0)
 
 
 def make_config(

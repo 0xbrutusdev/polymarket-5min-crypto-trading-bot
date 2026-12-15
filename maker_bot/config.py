@@ -131,13 +131,30 @@ class StrategyConfig:
     # the time in the replay. 1 = only ever join the touch. 0 = off.
     fair_gap_withhold_ticks: int = 0
     # H2 Pull both asks for the final N seconds of the window. 0 = off.
-    quote_pause_final_seconds: int = 0
+    #
+    # 60 since Dec 2026. In the replay (460 windows, Dec 13-14, fills known
+    # to the engine 1 s late) shares sold after +240 s settled at -0.06 each
+    # and those sold between +60 and +240 at +0.03. Together with the fill
+    # cooldown below: -0.11 per window before, +0.19 after (t +2.0), and
+    # better than before on both the 300 windows it was chosen on (+0.26)
+    # and the 160 older ones it was not (+0.36).
+    quote_pause_final_seconds: int = 60
     # H3 Edge scales with the volatility of the time left:
     # edge = max(fair_edge, mult * sigma * sqrt(seconds_left)). 0 = off.
     fair_edge_vol_mult: Decimal = Decimal("0")
     # H4 After a fill on one outcome, withhold that outcome's ask for N
     # seconds so one sweep cannot take several clips in a row. 0 = off.
-    fill_cooldown_seconds: int = 0
+    #
+    # 10 since Dec 2026. The engine replaces each ask about once a second
+    # and learns of a fill late (about 1 s in live, 3-4 s in the simulation,
+    # whose public trade feed runs that far behind), so a move that takes
+    # one clip takes the next ones too before the lean cap has seen the
+    # first: windows ended 10-25 shares one-sided against a cap of 5. On its
+    # own, on the same 460 windows: +0.22 per window against no cooldown
+    # (paired t +2.7, positive on the seen and the unseen set), the
+    # per-window standard deviation down from 3.3 to 2.0 and the worst
+    # window from -11 to -5. 3 s and 10 s measure the same.
+    fill_cooldown_seconds: int = 10
     # --- Reference-gap knobs (Oct 16 2026), each off by default. On 203
     # simulated cycles 104 of 131 traded windows sold one side only; matched
     # pairs made +1.32 and the unmatched lean -31.80. The reference account

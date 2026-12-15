@@ -319,9 +319,9 @@ Defaults are the policy above. Set any of these in the environment or in `maker_
 | `REQUOTE_MIN_SECONDS` | `0` | Minimum resting age before a replace, for moves away from the ask |
 | `MAKER_REBATE_BPS` | `42` | Rebate estimate on the screen and in the replay |
 | `FAIR_GAP_WITHHOLD_TICKS` | `0` | Withhold an ask this many ticks or more above its touch. `0` disables |
-| `QUOTE_PAUSE_FINAL_SECONDS` | `0` | Pull both asks for the last N seconds. `0` disables |
+| `QUOTE_PAUSE_FINAL_SECONDS` | `60` | Pull both asks for the last N seconds. Shares sold in the last minute settled at a loss in the replay. `0` disables |
 | `FAIR_EDGE_VOL_MULT` | `0` | Edge at least this multiple of sigma·sqrt(seconds left). `0` disables |
-| `FILL_COOLDOWN_SECONDS` | `0` | Withhold a side for N seconds after it fills. `0` disables |
+| `FILL_COOLDOWN_SECONDS` | `10` | Withhold a side for N seconds after it fills, so one move cannot take several clips before the pair cap has seen the first. `0` disables |
 | `SPOT_STALE_GRACE_SECONDS` | `2` | Keep resting asks this long through a spot outage. `0` pulls on the first stale tick |
 | `SIM_QUEUE_AHEAD` | `200` | Simulation only: shares assumed ahead of each ask (replay tables use 250 and 100) |
 | `SIM_QUEUE_MODE` | `fixed` | `fixed` uses `SIM_QUEUE_AHEAD`; `book` uses the size displayed at the price when the order arrives |
