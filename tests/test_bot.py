@@ -31,6 +31,7 @@ class NoChainlink:
     def follow(self, start): pass
     def snapshot(self): return None, None, None, None
     def price_for(self, start): return None
+    def remember(self, *args, **kwargs): pass
     def close(self): pass
 
 
@@ -299,3 +300,66 @@ def test_a_disarm_during_arming_stops_the_loop_before_it_sends(tmp_path, live_en
         assert venue.sent == []
     finally:
         bot.stop()
+
+
+# --- clear history ----------------------------------------------------------------
+
+
+def _seed_history(config):
+    Path(config.runtime_dir).mkdir(parents=True, exist_ok=True)
+    Path(config.decision_log_path).write_text('{"event":"cycle_closed","slug":"x","ts":1}\n', encoding="utf-8")
+    Path(config.orders_log_path).write_text("{}\n", encoding="utf-8")
+
+
+def test_clear_history_restarts_a_running_simulation_from_nothing(tmp_path, sim_env):
+    config = make_config(tmp_path)
+    bot = Bot(config, market=MarketFeed(start=False), spot_feed=SpotFeed(start=False), chainlink=NoChainlink())
+    seen = bot.bus.subscribe(maxsize=10_000)
+    bot.start()
+    try:
+        assert _wait(lambda: bot.status == "RUNNING" and bot.last_tick is not None)
+        assert _wait(lambda: Path(config.state_path).exists())
+        old_engine = bot.engine
+        old_engine.risk_state.realized_total = D("-12")
+        bot.clear_history()
+        assert _wait(lambda: bot.engine is not old_engine and bot.status == "RUNNING" and bot.last_tick is not None)
+        assert bot.engine.risk_state.realized_total == 0 and not bot.engine.paused
+    finally:
+        bot.stop()
+    actions = [r["action"] for _, r in seen.drain() if r["event"] == "operator"]
+    assert actions.count("bot_start") == 2 and "history_cleared" in actions
+    archives = list((Path(config.runtime_dir) / "archive").iterdir())
+    assert len(archives) == 1 and (archives[0] / "state.json").exists()  # moved aside, not deleted
+
+
+def test_clear_history_in_live_is_refused_while_armed_and_archives_when_disarmed(tmp_path, live_env):
+    config = make_config(tmp_path, TradingMode.LIVE)
+    _seed_history(config)
+    bot = Bot(config, lock=False)
+    bot._arm.set()
+    with pytest.raises(LiveTradingDisabled, match="disarm"):
+        bot.clear_history()
+    assert Path(config.decision_log_path).exists()
+    bot._arm.clear()
+    old_engine = bot.engine
+    bot.clear_history()
+    assert bot.engine is not old_engine
+    assert not Path(config.decision_log_path).exists() and not Path(config.orders_log_path).exists()
+    archive = next((Path(config.runtime_dir) / "archive").iterdir())
+    assert (archive / "decisions.jsonl").read_text(encoding="utf-8").startswith('{"event":"cycle_closed"')
+    bot.clear_history()  # nothing left: still fine
+
+
+def test_terminal_state_forgets_history_but_keeps_the_market(tmp_path):
+    from maker_bot.terminal.state import TerminalState
+
+    state = TerminalState()
+    state.market = {"slug": "m"}
+    state.apply({"event": "fill", "slug": "btc-updown-5m-300", "ts": 1, "outcome": "Up", "price": "0.5", "size": "5", "order_id": "o"})
+    state.apply({"event": "operator", "slug": "", "ts": 2, "action": "pause"})
+    assert state.fills.items and state.logs.items
+    last = state.fills.last
+    state.apply({"event": "operator", "slug": "", "ts": 3, "action": "history_cleared"})
+    assert not state.fills.items and state.fills.last == last
+    assert state.market == {"slug": "m"} and state._realized == 0.0
+    assert [item["event"] for _, item in state.logs.items] == ["history_cleared"] or len(state.logs.items) <= 1

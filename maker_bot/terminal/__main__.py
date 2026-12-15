@@ -22,7 +22,7 @@ from typing import Any
 
 from maker_bot.activity import LogTail
 from maker_bot.bot import Bot, market_snapshot, seed_spot_history
-from maker_bot.config import AppConfig, load_config, reset_runtime
+from maker_bot.config import AppConfig, load_config, archive_runtime, reset_runtime
 from maker_bot.events import EventBus
 from maker_bot.terminal.server import LOOPBACK, TerminalServer
 from maker_bot.terminal.state import TerminalState
@@ -157,8 +157,11 @@ def main(argv: list[str] | None = None) -> None:
         if args.follow:
             raise SystemExit("--init would delete the files of the bot being followed")
         if config.live_enabled:
-            raise SystemExit("--init is for simulation; live history is never deleted from here")
-        reset_runtime(config)
+            # Live history is never deleted: it is moved aside.
+            archived = archive_runtime(config)
+            print(f"live history archived to {archived}" if archived else "no live history to archive", flush=True)
+        else:
+            reset_runtime(config)
 
     bus = EventBus()
     state = TerminalState(live=config.live_enabled)

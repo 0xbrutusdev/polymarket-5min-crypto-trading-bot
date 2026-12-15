@@ -139,6 +139,12 @@ class TerminalServer:
                 bot.arm_live(str(body.get("phrase") or ""))
             elif action == "disarm_live":
                 bot.disarm_live()
+            elif action == "clear_history":
+                if str(body.get("phrase") or "").strip() != "CLEAR":
+                    raise ControlError("type CLEAR exactly to clear the trading history", 422)
+                bot.clear_history()
+                with self._history_lock:
+                    self._history = None
             else:
                 raise ControlError(f"unknown action {action!r}")
         except ControlError:

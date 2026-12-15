@@ -409,6 +409,7 @@
     bp.classList.toggle('on', !!st.paused);
     bp.disabled = !S.controls;
     $('b-cancel').disabled = !S.controls || !running;
+    $('b-clear').disabled = !S.controls || (live && st.live_armed);
     const bs = $('b-stop');
     bs.textContent = st.emergency ? 'Clear emergency stop' : 'Emergency stop';
     bs.classList.toggle('on', !!st.emergency);
@@ -823,6 +824,17 @@
     if (S.status.emergency) {
       if (await ask('Clear the emergency stop?', 'Markets that were halted stay halted. New windows will be traded again.', { ok: 'Clear it' })) control('emergency_clear');
     } else if (await ask('Emergency stop?', 'Every open market is halted, all orders are cancelled, and nothing new is placed until you clear it. Held tokens are still merged and redeemed.', { ok: 'Stop everything' })) control('emergency_stop');
+  };
+  $('b-clear').onclick = async () => {
+    const live = S.status.mode === 'LIVE';
+    if (live && S.status.live_armed) { flash('Disarm live trading first. History cannot be cleared while the bot is trading.'); return; }
+    const text = 'Orders, fills, windows, PnL and logs are removed from the terminal and the files are moved to an archive folder on the server.\n'
+      + 'The daily loss and drawdown counters restart from zero.\n'
+      + (live ? 'Your wallet and any shares in it are not touched.' : 'The paper account restarts with its starting balance.')
+      + '\nType CLEAR to confirm.';
+    const typed = await ask('Clear all trading history?', text, { input: 'CLEAR', ok: 'Clear history' });
+    if (typed === null) return;
+    if (await control('clear_history', { phrase: typed })) setTimeout(() => location.reload(), 1500);
   };
   $('b-arm').onclick = async () => {
     if (S.status.live_armed) {

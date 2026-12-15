@@ -250,9 +250,9 @@ class Bot:
     ) -> None:
         self.config = config or load_config()
         self.bus = bus or EventBus()
-        self.engine = Engine(config=self.config, clips=ClipSchedule(self.config.strategy, seed=30))
-        self.engine.sink = self.bus.publish
+        self.engine = self._new_engine()
         self.adapter = adapter
+        self._clear_requested = threading.Event()
         self.market = market
         self.spot_feed = spot_feed
         self.chainlink = chainlink
@@ -282,6 +282,11 @@ class Bot:
     @property
     def live_armed(self) -> bool:
         return self.config.live_enabled and self._arm.is_set()
+
+    def _new_engine(self) -> Engine:
+        engine = Engine(config=self.config, clips=ClipSchedule(self.config.strategy, seed=30))
+        engine.sink = self.bus.publish
+        return engine
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -351,15 +356,31 @@ class Bot:
         from maker_bot.loop import run_loop
         from maker_bot.simadapter import SimulatedExecutionAdapter
 
-        if self.adapter is None:
-            self.adapter = SimulatedExecutionAdapter(self.config, market=self.market, chainlink=self.chainlink,
-                                                     bus=self.bus)
-        self.engine.load()
-        self.recovery = self.adapter.recover(self.engine)
-        self._operator("bot_start", mode="SIMULATION", recovery=self.recovery)
-        self.status = "RUNNING"
-        run_loop(self.config, self.engine, self.adapter, stop=self.stop_event, quiet=True,
-                 spot_feed=self.spot_feed, commands=self.commands, on_tick=self._on_tick)
+        while not self.stop_event.is_set():
+            loop_stop = self._loop_stop = threading.Event()
+            created = self.adapter is None
+            if created:
+                self.adapter = SimulatedExecutionAdapter(self.config, market=self.market, chainlink=self.chainlink,
+                                                         bus=self.bus)
+            self.engine.load()
+            self.recovery = self.adapter.recover(self.engine)
+            self._operator("bot_start", mode="SIMULATION", recovery=self.recovery)
+            self.status = "RUNNING"
+            run_loop(self.config, self.engine, self.adapter, stop=loop_stop, quiet=True,
+                     spot_feed=self.spot_feed, commands=self.commands, on_tick=self._on_tick)
+            if not self._clear_requested.is_set() or self.stop_event.is_set():
+                return
+            # "Clear history": the loop has stopped and written its last
+            # state. Start again from nothing, with a fresh paper account.
+            self.status = "STARTING"
+            self._drain_commands()
+            if created:
+                try:
+                    self.adapter.close()
+                except Exception:
+                    pass
+                self.adapter = None
+            self._clear_now()
 
     def _run_live(self) -> None:
         """LIVE: wait, disarmed, until an operator arms; run; disarm on stop."""
@@ -469,6 +490,39 @@ class Bot:
         self._loop_stop.set()
 
     # --- operator controls ---------------------------------------------------------
+
+    def clear_history(self) -> None:
+        """Archive the trading history and start from a clean slate.
+
+        The decision log, engine state, order history and (in simulation) the
+        paper account are moved to `archive/<time>/`; the terminal's tables,
+        PnL and the loss counters behind MAX_DAILY_LOSS and MAX_DRAWDOWN start
+        again from zero. Nothing on the exchange or in the wallet is touched.
+
+        LIVE: refused while armed, because a running loop holds open
+        positions the engine must keep tracking. SIMULATION: the loop is
+        stopped, cleared and restarted with the starting balance.
+        """
+        if self.config.live_enabled:
+            if self.status == "RUNNING" or self._arm.is_set():
+                raise LiveTradingDisabled("disarm live trading first; history cannot be cleared while the bot is trading")
+            self._clear_now()
+            return
+        if self.status == "RUNNING":
+            self._clear_requested.set()
+            self._loop_stop.set()
+        else:
+            self._clear_now()
+
+    def _clear_now(self) -> None:
+        from maker_bot.config import archive_runtime
+
+        archived = archive_runtime(self.config)
+        self.engine = self._new_engine()
+        self.last_tick = None
+        self.recovery = {}
+        self._clear_requested.clear()
+        self._operator("history_cleared", archive=archived or "")
 
     def pause(self) -> None:
         self._command("pause", lambda engine, venue: setattr(engine, "paused", True))

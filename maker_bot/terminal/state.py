@@ -175,8 +175,27 @@ class TerminalState:
             self.replaying = False
         return offset
 
+    def reset(self) -> None:
+        """Forget every order, fill, window and PnL point. The live market
+        view and connection health are kept: they are not history."""
+        with self._lock:
+            self.book = Book(require_ack=self.live)
+            self.open_orders = {}
+            # Ids keep counting, so a page that is still open does not skip
+            # the rows that come after the clear.
+            for name in ("closed_orders", "fills", "logs", "cycles", "marks", "equity"):
+                getattr(self, name).items.clear()
+            self.counts = {"error": 0, "warn": 0}
+            self.last_error = None
+            self._last_mark = 0.0
+            self._last_equity = 0.0
+            self._has_ticket = set()
+            self._realized = 0.0
+
     def apply(self, record: dict) -> None:
         event = str(record.get("event") or "")
+        if event == "operator" and record.get("action") == "history_cleared" and not self.replaying:
+            self.reset()
         with self._lock:
             self.events += 1
             if event == "market":

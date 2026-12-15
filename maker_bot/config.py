@@ -550,6 +550,28 @@ def replace_file(scratch: "os.PathLike[str] | str", target: "os.PathLike[str] | 
             time.sleep(0.02 * (attempt + 1))
 
 
+def archive_runtime(config: AppConfig) -> str | None:
+    """Move this mode's decision log, engine state, simulated account and order
+    history into `<runtime>/archive/<UTC time>/`, leaving a clean slate.
+    Returns the archive directory, or None when there was nothing to move.
+    Nothing is deleted, and nothing on the exchange or in the wallet changes."""
+    import time
+
+    files = [Path(p) for p in (config.decision_log_path, config.state_path, config.account_path, config.orders_log_path)]
+    files = [f for f in files if f.is_file()]
+    if not files:
+        return None
+    target = config.runtime_dir / "archive" / time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    suffix = 0
+    while target.exists():
+        suffix += 1
+        target = target.with_name(f"{target.name.split('_')[0]}_{suffix}")
+    target.mkdir(parents=True)
+    for file in files:
+        replace_file(file, target / file.name)
+    return str(target)
+
+
 def reset_runtime(config: AppConfig) -> None:
     """Delete this mode's decision log, engine state, simulated account and order
     history. The emergency stop file stays."""

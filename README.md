@@ -212,7 +212,7 @@ python -m maker_bot.bot --hours 24            # the bot alone, headless
 python -m maker_bot.history --hours 24        # performance from the decision log
 ```
 
-One page, updated twice a second from the bot's own events: mode badge, bot status and connection health, the window clock, BTC against the price to beat, the Up price with fair value and our quotes and fills, both order books with our orders marked, the trade tape, positions, risk limit usage, session PnL, and tabs for open orders, order history, fills, settled windows, performance, logs, strategy and risk settings, and health. Pause, cancel all, and the emergency stop are in the header.
+One page, updated twice a second from the bot's own events: mode badge, bot status and connection health, the window clock, BTC against the price to beat, the Up price with fair value and our quotes and fills, both order books with our orders marked, the trade tape, positions, risk limit usage, session PnL, and tabs for open orders, order history, fills, settled windows, performance, logs, strategy and risk settings, and health. Pause, cancel all, clear history, and the emergency stop are in the header. Clear history (type `CLEAR` to confirm) empties the terminal and restarts PnL and the loss counters from zero; the log, state and order files are moved to `data/runtime/<mode>/archive/<time>/`, not deleted, and the wallet is not touched. In LIVE it is refused while armed; in simulation the paper account restarts with its starting balance. `--init` does the same at start.
 
 Simulation runs on real data: the Polymarket market WebSocket for the book and trades, Binance for spot. Orders go to the simulated venue only. It models:
 
