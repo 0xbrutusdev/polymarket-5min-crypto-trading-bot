@@ -625,7 +625,7 @@
   ];
 
   const TABS = [
-    ['orders', 'Open orders'], ['history', 'Order history'], ['fills', 'Fills'], ['cycles', 'Windows'],
+    ['orders', 'Open orders'], ['history', 'Order history'], ['fills', 'Fills'],
     ['logs', 'Logs'], ['config', 'Strategy and risk'], ['health', 'Health'],
   ];
   function renderTabBar() {
@@ -663,20 +663,6 @@
         { h: 'Note', l: 1, f: (r) => (r.late ? 'filled after the cancel was sent' : '') },
         { h: 'Order', l: 1, f: (r) => r.order_id },
       ], rows, 'No fills yet'));
-    } else if (S.tab === 'cycles') {
-      const rows = S.cycles.slice(-300).reverse();
-      put(host, 'tab', 'c' + S.cycles.length, () => table([
-        { h: 'Settled window', l: 1, f: (r) => new Date(r.start * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' + clock(r.start, false) },
-        { h: 'PnL', f: (r) => signed(r.pnl, 3), c: (r) => signCls(r.pnl) },
-        { h: 'Cumulative', f: (r) => signed(r.cum, 2), c: (r) => signCls(r.cum) },
-        { h: 'Winner', l: 1, f: (r) => r.winner || '-' },
-        { h: 'Sold Up', f: (r) => qty(r.sold_up) },
-        { h: 'Sold Down', f: (r) => qty(r.sold_down) },
-        { h: 'Proceeds', f: (r) => fmt(r.proceeds) },
-        { h: 'Merged', f: (r) => qty(r.merged) },
-        { h: 'Redeemed', f: (r) => qty(r.redeemed) },
-        { h: 'Minted', f: (r) => qty(r.split_size) },
-      ], rows, 'No window has settled yet. Each one takes about eleven minutes from mint to redeem.'));
     } else if (S.tab === 'logs') {
       renderLogs(host);
     } else if (S.tab === 'config') {
