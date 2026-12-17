@@ -31,11 +31,9 @@ live mode.
 
 from __future__ import annotations
 
-import json
 import os
 import threading
 import time
-import urllib.request
 from collections import deque
 from decimal import Decimal
 from typing import Any, Callable
@@ -72,6 +70,10 @@ ORPHAN_SWEEP_RETRY_SECONDS = 5.0
 # The exchange cancels every open order of the key ten seconds after the last heartbeat.
 HEARTBEAT_SECONDS = 4.0
 CTF_ADDRESS = "0x4D97DCd97eC945f40cF65F87097ACe5EA0476045"
+# Polymarket V2 position manager. btc-updown-5m markets are "v2": a split
+# mints the outcome shares here (ERC-1155, same balanceOf), and the legacy CTF
+# contract above never holds them.
+POSITION_MANAGER = "0x006F54F7f9A22e0000CC2AB60031000000ae9fEF"
 _SEL_BALANCE_OF = "00fdd58e"  # balanceOf(address,uint256)
 BASE_UNITS = Decimal("1000000")
 
@@ -181,6 +183,17 @@ class LiveExecutionAdapter:
         bid = None
         if top is not None:
             bid = top.bid if outcome == "Up" else (ONE - top.ask if top.ask is not None else None)
+        if self.market is not None:
+            # The tick priced this ask off the book as it was at the start of
+            # the tick. Check it against the live websocket bid as it is now,
+            # so an ask the market has since reached is not sent only for the
+            # venue to refuse it as crossing.
+            try:
+                fresh = self.market.bid(outcome, slug=slug)
+            except Exception:
+                fresh = None
+            if fresh is not None and (bid is None or fresh > bid):
+                bid = fresh
         try:
             validate_payload(payload, tick=tick, min_size=strategy.min_order_size,
                              max_size=self.config.risk.max_order_size, bid=bid)
@@ -471,16 +484,19 @@ class LiveExecutionAdapter:
     def _read_token_balance(self, token_id: str) -> Decimal:
         owner = self.config.funder[2:] if self.config.funder.startswith("0x") else self.config.funder
         data = _SEL_BALANCE_OF + owner.lower().rjust(64, "0") + hex(int(token_id))[2:].rjust(64, "0")
-        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "eth_call",
-                           "params": [{"to": CTF_ADDRESS, "data": "0x" + data}, "latest"]}).encode("utf-8")
-        request = urllib.request.Request(self.config.polygon_rpc, data=body,
-                                         headers={"Content-Type": "application/json", "User-Agent": "maker-bot"})
-        with urllib.request.urlopen(request, timeout=8) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-        if "error" in payload:
-            raise RuntimeError(str(payload["error"]))
-        result = str(payload.get("result") or "0x0")
-        return Decimal(int(result, 16) if result not in ("0x", "") else 0) / BASE_UNITS
+        from maker_bot.chain import RpcError, eth_call
+
+        # A token lives in exactly one of the two contracts, depending on the
+        # market's version, so the holding is the sum. The V2 read is the one
+        # that matters today; an error there must not be read as "zero".
+        result = eth_call(self.config.polygon_rpc, POSITION_MANAGER, data) or "0x0"
+        units = int(result, 16) if result not in ("0x", "") else 0
+        try:
+            legacy = eth_call(self.config.polygon_rpc, CTF_ADDRESS, data) or "0x0"
+            units += int(legacy, 16) if legacy not in ("0x", "") else 0
+        except RpcError:
+            pass
+        return Decimal(units) / BASE_UNITS
 
     # --- recovery ----------------------------------------------------------------
 

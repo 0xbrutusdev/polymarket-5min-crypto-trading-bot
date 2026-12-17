@@ -145,7 +145,8 @@ def test_engine_with_fair_on_rests_nothing_without_spot(tmp_path):
 
 
 def test_engine_lean_cap_withdraws_and_restores_the_leading_side(tmp_path):
-    strategy = StrategyConfig(fair_edge=Decimal("0"), max_lean_shares=Decimal("3"), lean_size_clamp=False)
+    strategy = StrategyConfig(fair_edge=Decimal("0"), max_lean_shares=Decimal("3"), lean_size_clamp=False,
+                              fill_cooldown_seconds=0)  # the cap on its own, without the cooldown
     engine = make_engine(tmp_path, strategy=strategy)
     _minted(engine)
     actions = _quote_once(engine, BASE + 2)

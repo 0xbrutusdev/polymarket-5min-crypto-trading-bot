@@ -46,7 +46,7 @@
     f: {}, status: {}, account: {}, config: null, controls: true,
     closed: new Map(), fills: [], logs: [], cycles: [], marks: [], equity: [],
     tab: 'orders', logLevel: 'info', logText: '', connected: false, lastFrame: 0,
-    hist: null, histHours: 0, histAt: 0, sig: {}, dirty: {}, cfgBuilt: '',
+    sig: {}, dirty: {}, cfgBuilt: '',
   };
   const CAPS = { fills: 1500, logs: 3000, cycles: 5000, marks: 900, equity: 6000 };
 
@@ -270,37 +270,6 @@
     }
   }
 
-  class Bars extends Chart {
-    draw() {
-      const F = this.frame();
-      const { g, w, h, l, r, t, b } = F;
-      const rows = this.rows;
-      if (!rows.length) { this.empty(g, w, h); return; }
-      let lo = 0, hi = 0;
-      for (const row of rows) { lo = Math.min(lo, row.v); hi = Math.max(hi, row.v); }
-      const pad = Math.max((hi - lo) * 0.1, 0.05); lo -= lo < 0 ? pad : 0; hi += hi > 0 ? pad : 0;
-      if (hi === lo) hi = lo + 1;
-      const Y = (v) => b - ((v - lo) / (hi - lo)) * (b - t);
-      this.yAxis(F, lo, hi, Y);
-      const slot = (r - l) / rows.length, bw = Math.max(1, Math.min(24, slot - 2)), zero = Y(0);
-      let hit = -1;
-      if (this.hover) hit = Math.max(0, Math.min(rows.length - 1, Math.floor((this.hover.x - l) / slot)));
-      rows.forEach((row, i) => {
-        const x = l + i * slot + (slot - bw) / 2, y = Y(row.v), rad = Math.min(4, bw / 2, Math.abs(y - zero));
-        g.fillStyle = row.v >= 0 ? C.s1 : C.loss;
-        g.globalAlpha = hit === -1 || hit === i ? 1 : 0.55;
-        g.beginPath();
-        if (row.v >= 0) g.roundRect(x, y, bw, zero - y, [rad, rad, 0, 0]); else g.roundRect(x, zero, bw, y - zero, [0, 0, rad, rad]);
-        g.fill();
-      });
-      g.globalAlpha = 1;
-      g.strokeStyle = C.axis; g.lineWidth = 1; g.beginPath(); g.moveTo(l, Math.round(zero) + 0.5); g.lineTo(r, Math.round(zero) + 0.5); g.stroke();
-      g.fillStyle = C.muted; g.textBaseline = 'top'; g.textAlign = 'left'; g.fillText(rows[0].label, l, b + 5);
-      g.textAlign = 'right'; g.fillText(rows[rows.length - 1].label, r, b + 5);
-      if (hit >= 0) showTip(this.hover.cx, this.hover.cy, rows[hit].title, rows[hit].tip);
-    }
-  }
-
   const priceFmt = (v) => v.toFixed(3);
   const charts = {
     price: new Chart($('c-price'), {
@@ -314,10 +283,6 @@
       tipExtra: (row) => [{ name: 'Bid / ask', value: priceFmt(row.bid ?? NaN) + ' / ' + priceFmt(row.ask ?? NaN) }],
     }),
     btc: new Chart($('c-btc'), { series: [{ key: 'btc', name: 'BTC spot', color: C.s1 }], yFmt: (v) => fmt(v, 0), minPad: 5 }),
-    pnl: new Chart($('c-pnl'), {
-      series: [{ key: 'total', name: 'Total, open positions marked', color: C.s1 }, { key: 'realized', name: 'Realized', color: C.s2, step: true }],
-      yFmt: (v) => signed(v, 2), zero: true, minPad: 0.5, empty: 'PnL appears once the bot has run for a few seconds',
-    }),
   };
   function legend(host, items) {
     host.replaceChildren();
@@ -327,7 +292,6 @@
     }
   }
   legend($('lg-price'), [[C.s1, 'Market mid'], [C.s1, 'Bid to ask', 'band'], [C.s3, 'Fair value'], [C.s2, 'Our asks (Down as 1 − price)'], [C.s2, 'Our fills', 'dot']]);
-  legend($('lg-pnl'), [[C.s1, 'Total, open positions marked'], [C.s2, 'Realized']]);
 
   function renderCharts() {
     const m = S.f.market || {};
@@ -347,11 +311,6 @@
     charts.price.set(rows, { xDomain: domain, dots });
     const beat = n(m.beat);
     charts.btc.set(rows, { xDomain: domain, refs: Number.isFinite(beat) ? [{ y: beat, label: 'Price to beat ' + fmt(beat, 2) }] : [] });
-    const stride = Math.ceil(S.equity.length / 1500) || 1;
-    const eq = [];
-    for (let i = 0; i < S.equity.length; i += stride) eq.push({ x: S.equity[i][0], total: S.equity[i][1], realized: S.equity[i][2] });
-    if (stride > 1 && S.equity.length) { const z = S.equity[S.equity.length - 1]; eq.push({ x: z[0], total: z[1], realized: z[2] }); }
-    charts.pnl.set(eq);
   }
 
   // ---------------------------------------------------------------- header
@@ -409,6 +368,7 @@
     bp.classList.toggle('on', !!st.paused);
     bp.disabled = !S.controls;
     $('b-cancel').disabled = !S.controls || !running;
+    $('b-clear').disabled = !S.controls || (live && st.live_armed);
     const bs = $('b-stop');
     bs.textContent = st.emergency ? 'Clear emergency stop' : 'Emergency stop';
     bs.classList.toggle('on', !!st.emergency);
@@ -431,37 +391,115 @@
     box.hidden = !text; box.textContent = text; box.className = 'alert' + (kind === 'warn' ? ' warn' : '');
   }
 
-  // ---------------------------------------------------------------- tiles
-  function tile(host, k, v, s, cls) {
-    const t = el('div', 'tile'); t.appendChild(el('div', 'k', k)); t.appendChild(el('div', 'v ' + (cls || ''), v)); t.appendChild(el('div', 's', s || ' '));
-    host.appendChild(t);
+  // ---------------------------------------------------------------- account cards
+  // Polymarket-style: Portfolio | Profit/Loss with ranges.
+  // LIVE reads the wallet from Polymarket's public API (frame.polymarket);
+  // SIMULATION shows the paper account in the same layout.
+  const RANGES = [['1d', '1D'], ['1w', '1W'], ['1m', '1M'], ['all', 'ALL']];
+  S.pnlRange = localStorage.getItem('pnlRange') || '1d';
+  const money = (v) => { const x = n(v); return Number.isFinite(x) ? '$' + fmt(x) : '-'; };
+  const smoney = (v) => { const x = n(v); return Number.isFinite(x) ? (x > 0 ? '+' : x < 0 ? '−' : '') + '$' + fmt(Math.abs(x)) : '-'; };
+  function stamp(ts, range) {
+    const d = new Date(ts * 1000), p = (x) => String(x).padStart(2, '0');
+    const day = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    return range === '1d' || range === 'session' ? day + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) : day;
   }
+
+  function sparkline(host, series, range) {
+    const W = 360, H = 64, pad = 3, NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('preserveAspectRatio', 'none'); svg.classList.add('spark');
+    host.appendChild(svg);
+    if (series.length < 2) { host.appendChild(el('div', 'spark-empty', 'no trades in this range')); return; }
+    const xs = series.map((q) => q[0]), ys = series.map((q) => q[1]);
+    const x0 = xs[0], x1 = xs[xs.length - 1] || x0 + 1, lo = Math.min(0, ...ys), hi = Math.max(0, ...ys);
+    const sx = (x) => pad + (W - 2 * pad) * (x - x0) / Math.max(1, x1 - x0);
+    const sy = (y) => H - pad - (H - 2 * pad) * (y - lo) / Math.max(1e-9, hi - lo);
+    const mk = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); svg.appendChild(e); return e; };
+    mk('line', { x1: 0, x2: W, y1: sy(0), y2: sy(0), class: 'spark-zero' });
+    const d = series.map((q, i) => (i ? 'L' : 'M') + sx(q[0]).toFixed(1) + ' ' + sy(q[1]).toFixed(1)).join(' ');
+    mk('path', { d: d + ` L${sx(x1)} ${sy(0)} L${sx(x0)} ${sy(0)} Z`, class: 'spark-area' });
+    mk('path', { d, class: 'spark-line', 'vector-effect': 'non-scaling-stroke' });
+    const cross = mk('line', { y1: 0, y2: H, class: 'spark-cross', visibility: 'hidden' });
+    const hit = mk('rect', { x: 0, y: 0, width: W, height: H, fill: 'transparent' });
+    hit.addEventListener('mousemove', (e) => {
+      const box = svg.getBoundingClientRect(), x = x0 + (x1 - x0) * Math.max(0, Math.min(1, (e.clientX - box.left) / box.width));
+      let i = 0; while (i < xs.length - 1 && Math.abs(xs[i + 1] - x) <= Math.abs(xs[i] - x)) i++;
+      cross.setAttribute('x1', sx(xs[i])); cross.setAttribute('x2', sx(xs[i])); cross.setAttribute('visibility', 'visible');
+      showTip(e.clientX, e.clientY, stamp(xs[i], range), [{ name: 'P/L', value: smoney(ys[i]) }]);
+    });
+    hit.addEventListener('mouseleave', () => { cross.setAttribute('visibility', 'hidden'); hideTip(); });
+  }
+
+  function card(host, cls) { const c = el('div', 'acard ' + (cls || '')); host.appendChild(c); return c; }
+  function line(host, k, v, cls) { const r = el('div', 'arow'); r.appendChild(el('span', 'k', k)); r.appendChild(el('span', 'v ' + (cls || ''), v)); host.appendChild(r); }
+
   function renderTiles() {
-    const host = $('tiles'), p = S.f.pnl || {}, a = S.account || {}, risk = (S.config || {}).risk || {};
-    const sig = JSON.stringify([p, a, S.f.exposure, S.fills.length]);
+    const host = $('tiles'), p = S.f.pnl || {}, a = S.account || {}, pm = S.f.polymarket;
+    const sig = JSON.stringify([p, a, S.f.exposure, S.cycles.length, pm && [pm.updated, pm.cash, pm.positions, pm.error],
+      S.pnlRange, pm ? 0 : S.equity.length]);
     if (S.sig.tiles === sig) return; S.sig.tiles = sig;
     host.replaceChildren();
-    if (a.kind === 'simulated') {
-      tile(host, 'Simulated equity', fmt(n(a.starting_balance) + n(p.total)), 'started with ' + fmt(a.starting_balance, 0) + ' USDC');
-      tile(host, 'Free balance', fmt(a.usdc), a.locked != null ? fmt(a.locked) + ' in minted sets' : 'virtual USDC');
-    } else if (a.kind === 'live') {
-      tile(host, 'USDC collateral', a.usdc != null ? fmt(a.usdc) : '-', a.funder ? 'wallet ' + a.funder.slice(0, 8) + '…' : 'real account');
+    const live = !!pm;
+
+    // Portfolio
+    const pf = card(host, 'portfolio');
+    const head = el('div', 'ahead'); head.appendChild(el('span', 'atitle', live ? 'Portfolio' : 'Paper portfolio'));
+    const avail = el('div', 'avail'); avail.appendChild(el('span', 'k', 'Available to trade'));
+    head.appendChild(avail); pf.appendChild(head);
+    let value, cash, day, sub;
+    if (live) {
+        value = pm.portfolio; cash = pm.cash; day = ((pm.ranges || {})['1d'] || {}).pnl;
+      sub = 'positions ' + money(pm.positions) + ' · ' + (pm.wallet ? pm.wallet.slice(0, 6) + '…' + pm.wallet.slice(-4) : '');
+    } else if (a.kind === 'simulated') {
+      value = n(a.starting_balance) + n(p.total); cash = a.usdc; day = p.total;
+      sub = 'started with ' + money(a.starting_balance) + (a.locked != null ? ' · ' + money(a.locked) + ' in minted sets' : '');
     } else {
-      tile(host, 'Account', '-', 'not connected');
+      value = a.usdc; cash = a.usdc; day = null; sub = a.kind === 'live' ? 'Polymarket data unavailable' : 'not connected';
     }
-    if (a.capital) {
-      const c = a.capital;
-      tile(host, 'Trading capital', fmt(c.equity), c.stopped ? 'drawdown stop reached: not trading'
-        : 'of ' + fmt(c.capital, 0) + ' set, next split ' + fmt(c.next_split, 0), c.stopped ? 'neg' : '');
+    avail.appendChild(el('span', 'v', money(cash)));
+    pf.appendChild(el('div', 'hero', money(value)));
+    const base = n(value) - n(day);
+    const pctTxt = Number.isFinite(base) && base > 0 ? ' (' + fmt(Math.abs(100 * n(day) / base)) + '%)' : '';
+    pf.appendChild(el('div', 'chg ' + signCls(day), Number.isFinite(n(day)) ? smoney(day) + pctTxt + (live ? ' past day' : ' this session') : ' '));
+    pf.appendChild(el('div', 'asub', sub));
+    if (live && pm.error) pf.appendChild(el('div', 'asub warn', 'partial data: ' + pm.error));
+
+    // Profit / Loss
+    const pl = card(host, 'pnl');
+    const h2 = el('div', 'ahead'); h2.appendChild(el('span', 'atitle', 'Profit/Loss'));
+    const pills = el('div', 'ranges');
+    const ranges = live ? RANGES : [['session', 'SESSION']];
+    const sel = live ? S.pnlRange : 'session';
+    for (const [key, label] of ranges) {
+      const b = el('button', 'range' + (key === sel ? ' on' : ''), label);
+      if (live) b.onclick = () => { S.pnlRange = key; localStorage.setItem('pnlRange', key); S.sig.tiles = null; renderTiles(); };
+      pills.appendChild(b);
     }
-    tile(host, 'Total PnL', signed(p.total), 'realized + open marked', signCls(p.total));
-    tile(host, 'Realized', signed(p.realized), (p.closed ?? 0) + ' settled windows', signCls(p.realized));
-    tile(host, 'Open, marked', signed(p.unrealized), 'pairs at 1, excess at bid', signCls(p.unrealized));
-    tile(host, 'Realized today, UTC', signed(p.today), 'loss limit ' + fmt(risk.max_daily_loss, 0), signCls(p.today));
-    tile(host, 'Exposure', fmt(S.f.exposure, 0), 'limit ' + fmt(risk.max_total_exposure, 0) + ' USDC');
-    const wins = S.cycles.filter((c) => c.pnl > 0).length;
-    tile(host, 'Win rate', S.cycles.length ? Math.round(100 * wins / S.cycles.length) + '%' : '-', wins + ' of ' + S.cycles.length + ' windows');
-    tile(host, 'Sold notional', fmt(p.volume), p.sold_winner_pct != null ? 'sold the winner ' + Math.round(p.sold_winner_pct * 100) + '%' : S.fills.length + ' fills');
+    h2.appendChild(pills); pl.appendChild(h2);
+    let r;
+    if (live) r = (pm.ranges || {})[sel] || { series: [], pnl: null };
+    else {
+      const eq = S.equity.map((q) => [q[0], q[1]]);
+      r = { series: eq, pnl: p.total, realized: p.realized, unrealized: p.unrealized, volume: p.volume, trades: S.fills.length };
+    }
+    pl.appendChild(el('div', 'hero ' + signCls(r.pnl), smoney(r.pnl)));
+    if (live) pl.appendChild(el('div', 'chg ' + signCls(r.net), smoney(r.net) + ' after fees'));
+    const chart = el('div', 'sparkhost'); pl.appendChild(chart);
+    sparkline(chart, r.series || [], sel);
+    const br = el('div', 'breakdown');
+    if (live) {
+      line(br, 'Fees', smoney(r.fees), signCls(r.fees));
+      line(br, 'Rebates', smoney(r.rebates), signCls(r.rebates));
+      line(br, 'Volume', money(r.volume));
+      line(br, 'Trades', Number.isFinite(n(r.trades)) ? String(Math.round(n(r.trades))) : '-');
+    } else {
+      line(br, 'Realized', smoney(r.realized), signCls(r.realized));
+      line(br, 'Open, marked', smoney(r.unrealized), signCls(r.unrealized));
+      line(br, 'Sold notional', money(r.volume));
+      line(br, 'Fills', String(r.trades));
+    }
+    pl.appendChild(br);
   }
 
   // ---------------------------------------------------------------- book, tape, positions, risk
@@ -587,8 +625,8 @@
   ];
 
   const TABS = [
-    ['orders', 'Open orders'], ['history', 'Order history'], ['fills', 'Fills'], ['cycles', 'Windows'],
-    ['perf', 'Performance'], ['logs', 'Logs'], ['config', 'Strategy and risk'], ['health', 'Health'],
+    ['orders', 'Open orders'], ['history', 'Order history'], ['fills', 'Fills'],
+    ['logs', 'Logs'], ['config', 'Strategy and risk'], ['health', 'Health'],
   ];
   function renderTabBar() {
     const sig = S.tab + (S.f.open_orders || []).length + ':' + ((S.f.counts || {}).error || 0);
@@ -625,28 +663,12 @@
         { h: 'Note', l: 1, f: (r) => (r.late ? 'filled after the cancel was sent' : '') },
         { h: 'Order', l: 1, f: (r) => r.order_id },
       ], rows, 'No fills yet'));
-    } else if (S.tab === 'cycles') {
-      const rows = S.cycles.slice(-300).reverse();
-      put(host, 'tab', 'c' + S.cycles.length, () => table([
-        { h: 'Settled window', l: 1, f: (r) => new Date(r.start * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' + clock(r.start, false) },
-        { h: 'PnL', f: (r) => signed(r.pnl, 3), c: (r) => signCls(r.pnl) },
-        { h: 'Cumulative', f: (r) => signed(r.cum, 2), c: (r) => signCls(r.cum) },
-        { h: 'Winner', l: 1, f: (r) => r.winner || '-' },
-        { h: 'Sold Up', f: (r) => qty(r.sold_up) },
-        { h: 'Sold Down', f: (r) => qty(r.sold_down) },
-        { h: 'Proceeds', f: (r) => fmt(r.proceeds) },
-        { h: 'Merged', f: (r) => qty(r.merged) },
-        { h: 'Redeemed', f: (r) => qty(r.redeemed) },
-        { h: 'Minted', f: (r) => qty(r.split_size) },
-      ], rows, 'No window has settled yet. Each one takes about eleven minutes from mint to redeem.'));
     } else if (S.tab === 'logs') {
       renderLogs(host);
     } else if (S.tab === 'config') {
       renderConfig(host);
     } else if (S.tab === 'health') {
       renderHealth(host);
-    } else if (S.tab === 'perf') {
-      renderPerf(host);
     }
   }
 
@@ -760,60 +782,6 @@
     host.replaceChildren(wrap);
   }
 
-  let perfCharts = null;
-  async function loadHistory() {
-    try {
-      const res = await fetch('/api/history?hours=' + S.histHours);
-      S.hist = await res.json(); S.histAt = Date.now(); S.sig.perf = null;
-      if (S.tab === 'perf') renderTabs();
-    } catch (err) { /* the next refresh retries */ }
-  }
-  function renderPerf(host) {
-    if (!host.querySelector('.perf')) {
-      const bar = el('div', 'toolbar');
-      const sel = el('select');
-      for (const [v, t] of [[0, 'Whole log'], [24, 'Last 24 hours'], [6, 'Last 6 hours'], [1, 'Last hour']]) {
-        const o = el('option', '', t); o.value = v; if (v === S.histHours) o.selected = true; sel.appendChild(o);
-      }
-      sel.onchange = () => { S.histHours = Number(sel.value); loadHistory(); };
-      bar.appendChild(el('span', 'dim', 'Settled windows from the decision log on disk'));
-      bar.appendChild(sel);
-      const stats = el('div', 'stats'), grid = el('div', 'perf');
-      const a = el('div'), b = el('div');
-      a.appendChild(el('h2', '', 'Cumulative realized PnL, USDC')); const ca = el('div', 'chart'); a.appendChild(ca);
-      b.appendChild(el('h2', '', 'PnL per settled window, USDC (blue gain, red loss)')); const cb = el('div', 'chart'); b.appendChild(cb);
-      grid.appendChild(a); grid.appendChild(b);
-      host.replaceChildren(bar, stats, grid);
-      perfCharts = {
-        cum: new Chart(ca, { series: [{ key: 'cum', name: 'Cumulative PnL', color: C.s1 }], yFmt: (v) => signed(v, 2), zero: true, minPad: 0.5, empty: 'No settled windows in this range' }),
-        bars: new Bars(cb, { yFmt: (v) => signed(v, 2), zero: true, empty: 'No settled windows in this range' }),
-      };
-      S.sig.perf = null;
-      if (!S.hist || Date.now() - S.histAt > 30000) loadHistory();
-    }
-    if (Date.now() - S.histAt > 60000) { S.histAt = Date.now(); loadHistory(); }
-    const rep = S.hist;
-    if (!rep || !rep.summary) return;
-    const sig = JSON.stringify(rep.summary) + rep.hours;
-    if (S.sig.perf === sig) return; S.sig.perf = sig;
-    const s = rep.summary, pct = (v) => (v == null ? '-' : Math.round(v * 100) + '%');
-    host.querySelector('.stats').replaceChildren(kv([
-      ['Settled windows', s.cycles + ' (' + s.traded + ' traded)'], ['Total PnL', signed(s.total)], ['Mean per window', signed(s.mean, 3)],
-      ['Median per window', signed(s.median, 3)], ['Standard deviation', fmt(s.stdev, 3)], ['Win rate', pct(s.win_rate)],
-      ['Best window', signed(s.best)], ['Worst window', signed(s.worst)], ['Max drawdown', signed(s.max_drawdown)],
-      ['t-statistic of the mean', s.t_stat], ['Daily Sharpe (288 windows)', s.sharpe_daily], ['Sold the eventual winner', pct(s.sold_winner_pct)],
-      ['Fills', s.fills], ['Shares sold per window', s.shares_per_window], ['Sold notional', fmt(s.volume)],
-      ['Rebate estimate, not in PnL', signed(s.rebate_est)], ['One-sided windows', s.one_sided], ['Mean lean, shares', s.mean_lean],
-    ]));
-    perfCharts.cum.set((rep.equity || []).map(([x, cum]) => ({ x, cum })));
-    const recent = S.hist.equity ? rep.equity.slice(-80) : [];
-    let prev = rep.equity.length > recent.length ? rep.equity[rep.equity.length - recent.length - 1][1] : 0;
-    perfCharts.bars.set(recent.map(([x, cum]) => {
-      const v = cum - prev; prev = cum;
-      return { v, label: clock(x - 300, false), title: 'Window ' + clock(x - 300, false) + ' to ' + clock(x, false), tip: [{ name: 'PnL', value: signed(v, 3) }, { name: 'Cumulative', value: signed(cum, 2) }] };
-    }));
-  }
-
   // ---------------------------------------------------------------- controls
   $('b-pause').onclick = () => control(S.status.paused ? 'resume' : 'pause');
   $('b-cancel').onclick = async () => {
@@ -823,6 +791,17 @@
     if (S.status.emergency) {
       if (await ask('Clear the emergency stop?', 'Markets that were halted stay halted. New windows will be traded again.', { ok: 'Clear it' })) control('emergency_clear');
     } else if (await ask('Emergency stop?', 'Every open market is halted, all orders are cancelled, and nothing new is placed until you clear it. Held tokens are still merged and redeemed.', { ok: 'Stop everything' })) control('emergency_stop');
+  };
+  $('b-clear').onclick = async () => {
+    const live = S.status.mode === 'LIVE';
+    if (live && S.status.live_armed) { flash('Disarm live trading first. History cannot be cleared while the bot is trading.'); return; }
+    const text = 'Orders, fills, windows, PnL and logs are removed from the terminal and the files are moved to an archive folder on the server.\n'
+      + 'The daily loss and drawdown counters restart from zero.\n'
+      + (live ? 'Your wallet and any shares in it are not touched.' : 'The paper account restarts with its starting balance.')
+      + '\nType CLEAR to confirm.';
+    const typed = await ask('Clear all trading history?', text, { input: 'CLEAR', ok: 'Clear history' });
+    if (typed === null) return;
+    if (await control('clear_history', { phrase: typed })) setTimeout(() => location.reload(), 1500);
   };
   $('b-arm').onclick = async () => {
     if (S.status.live_armed) {

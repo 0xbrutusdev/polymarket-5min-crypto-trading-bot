@@ -294,3 +294,77 @@ def test_heartbeat_is_off_unless_asked_for_and_follows_the_id_the_exchange_wants
     adapter.close()
     assert sent[:4] == ["", "hb-1", "hb-server", "hb-3"]
     assert adapter.health()["heartbeat"] is True and adapter.heartbeat_error is None
+
+
+def test_token_balance_reads_the_v2_position_manager(tmp_path, live_env, monkeypatch):
+    """btc-updown-5m shares are held in the V2 position manager, not the CTF."""
+    import maker_bot.chain as chain
+    import maker_bot.liveadapter as la
+
+    adapter, _venue, _ = _adapter(tmp_path)
+    object.__setattr__(adapter.config, "polygon_rpc", "http://rpc.test")
+    object.__setattr__(adapter.config, "funder", "0x" + "ab" * 20)
+    seen = []
+
+    def eth_call(rpc, to, data, **kw):
+        seen.append(to)
+        assert data.startswith(la._SEL_BALANCE_OF) and ("ab" * 20) in data
+        return hex(60_000_000) if to == la.POSITION_MANAGER else "0x0"
+
+    monkeypatch.setattr(chain, "eth_call", eth_call)
+    assert adapter._read_token_balance("123") == D("60")
+    assert seen == [la.POSITION_MANAGER, la.CTF_ADDRESS]
+
+    def legacy_down(rpc, to, data, **kw):
+        if to == la.CTF_ADDRESS:
+            raise chain.RpcError("down")
+        return hex(5_000_000)
+
+    monkeypatch.setattr(chain, "eth_call", legacy_down)
+    assert adapter._read_token_balance("123") == D("5")
+
+    def v2_down(rpc, to, data, **kw):
+        raise chain.RpcError("down")
+
+    monkeypatch.setattr(chain, "eth_call", v2_down)
+    import pytest
+    with pytest.raises(chain.RpcError):
+        adapter._read_token_balance("123")  # an outage is never read as zero
+
+
+def test_a_closed_window_is_not_reconciled(tmp_path, live_env):
+    """After the close the venue redeems the winner by itself; that is not a mismatch."""
+    from maker_bot.loop import _reconcile_positions
+
+    engine = make_engine(tmp_path, TradingMode.LIVE)
+    m = engine.ensure(BASE)
+    m.phase = Phase.QUOTING; m.split_submitted = True; m.split_size = D("60"); m.up = m.down = D("60"); m.cash = D("-60")
+    venue = NS(simulated=False, positions=lambda: {SLUG: {"Up": D("60"), "Down": D("0")}})
+    strikes: dict = {}
+    assert _reconcile_positions(engine, venue, BASE + 200, strikes) == 1  # open window: a real gap
+    assert _reconcile_positions(engine, venue, BASE + 330, strikes) == 0  # closed: the auto-redeem
+    assert m.phase is Phase.QUOTING and not strikes
+
+
+def test_an_ask_the_live_bid_has_reached_is_refused_before_it_is_sent(tmp_path, live_env):
+    """The tick read bid 0.51; by the send the websocket bid is 0.53."""
+    from maker_bot.adapter import OrderRejected
+
+    class Market:
+        def bid(self, outcome, *, slug=None, wall=None):
+            return D("0.53")
+
+        def follow(self, *a, **k):
+            pass
+
+        def top(self, now):
+            return None
+
+    adapter, venue, _ = _adapter(tmp_path)
+    adapter.market = Market()
+    sent_before = len(venue.sent) if hasattr(venue, "sent") else None
+    with pytest.raises(OrderRejected, match="POST_ONLY_WOULD_CROSS"):
+        adapter(_place(price="0.52"))
+    if sent_before is not None:
+        assert len(venue.sent) == sent_before
+    assert adapter(_place(order_id="o2", price="0.54")) == "ext-1"

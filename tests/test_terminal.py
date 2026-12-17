@@ -227,3 +227,16 @@ def test_a_following_terminal_is_read_only_except_the_emergency_stop(tmp_path, s
         server.control({"action": "pause"})
     assert server.meta()["controls"] is False and follower.account_snapshot() == {"kind": "none"}
     server.httpd.server_close()
+
+
+def test_clear_history_needs_the_typed_word_and_empties_the_terminal(served):
+    server, bot = served
+    headers = {"Content-Type": "application/json", "X-Terminal-Token": "secret-token"}
+    status, body, _ = _call(server, "/api/control", method="POST", body={"action": "clear_history", "phrase": "yes"}, headers=headers)
+    assert status == 422 and b"CLEAR" in body
+    state = json.loads(_call(server, "/api/state")[1])
+    assert state["open_orders"]  # untouched
+    old_engine = bot.engine
+    status, body, _ = _call(server, "/api/control", method="POST", body={"action": "clear_history", "phrase": "CLEAR"}, headers=headers)
+    assert status == 200 and bot.engine is not old_engine
+    assert b"Clear history" in _call(server, "/")[1]

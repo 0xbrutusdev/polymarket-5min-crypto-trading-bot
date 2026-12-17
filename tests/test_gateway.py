@@ -358,3 +358,134 @@ def test_sync_fills_live_partial_then_cancelled(tmp_path):
     client.orders["ext-1"] = SimpleNamespace(size_matched="3", status="canceled")
     venue.sync_fills(engine, BASE + 21)
     assert not order.live and order.reconciled and order.cancel_sent
+
+
+def test_v2_market_resolves_from_gamma_when_ctf_never_reports(tmp_path, monkeypatch):
+    """V2 markets never set payoutDenominator on the legacy CTF contract."""
+    venue, client = _venue(tmp_path)
+    _no_throttle(monkeypatch, venue)
+    _fake_rpc(monkeypatch, 0, (0, 0))
+    slug = f"btc-updown-5m-{BASE - 300}"
+    market = _market(slug)
+    client.markets[slug] = market
+    assert venue.resolution_for(BASE - 300) == (False, None)  # still open on gamma
+    market.state.closed = True
+    market.outcomes.yes.price, market.outcomes.no.price = Decimal("0"), Decimal("1")
+    assert venue.resolution_for(BASE - 300) == (True, "Down")
+
+
+def _held(monkeypatch, venue, balances: dict[str, int]):
+    monkeypatch.setattr(venue, "_held_units", lambda token: balances.get(token))
+
+
+def test_merge_and_redeem_are_skipped_when_the_venue_already_redeemed(tmp_path, monkeypatch):
+    """Polymarket pays the winning side itself ~30 s after the close."""
+    venue, client = _venue(tmp_path)
+    past = int(time.time()) // 300 * 300 - 600  # a window that closed
+    slug = f"btc-updown-5m-{past}"
+    client.markets[slug] = _market(slug)
+    sent: list[str] = []
+
+    class Handle:
+        def wait(self):
+            return SimpleNamespace(transaction_hash="0xabc")
+
+    client.merge_positions = lambda *, condition_id, amount: sent.append("MERGE") or Handle()
+    client.redeem_positions = lambda *, condition_id: sent.append("REDEEM") or Handle()
+    merge = {"kind": "MERGE", "slug": slug, "size": "40", "condition": "0x11"}
+    redeem = {"kind": "REDEEM", "slug": slug, "size": "10", "winner": "Down", "condition": "0x11"}
+
+    # Winner (Down) gone, loser still covers the merge: nothing is sent.
+    _held(monkeypatch, venue, {"tok-up": 40_000_000, "tok-down": 0})
+    assert venue._run_chain(merge) == gateway.AUTO_REDEEMED
+    assert venue._run_chain(redeem) == gateway.AUTO_REDEEMED
+    assert sent == []
+
+    # Both sides still held: the venue has not redeemed, so we do it.
+    _held(monkeypatch, venue, {"tok-up": 40_000_000, "tok-down": 50_000_000})
+    assert venue._run_chain(merge) == "0xabc"
+    assert venue._run_chain(redeem) == "0xabc"
+    assert sent == ["MERGE", "REDEEM"]
+
+    # Loser side too small for the merge: a real gap, sent so it fails loudly.
+    _held(monkeypatch, venue, {"tok-up": 5_000_000, "tok-down": 0})
+    assert venue._run_chain(merge) == "0xabc"
+
+    # Balances unreadable: never assume.
+    _held(monkeypatch, venue, {})
+    assert venue._run_chain(merge) == "0xabc"
+
+
+def test_auto_redeem_is_never_assumed_while_the_window_is_open(tmp_path, monkeypatch):
+    venue, client = _venue(tmp_path)
+    live = int(time.time()) // 300 * 300
+    slug = f"btc-updown-5m-{live}"
+    client.markets[slug] = _market(slug)
+    _held(monkeypatch, venue, {"tok-up": 40_000_000, "tok-down": 0})
+    assert venue._venue_redeemed({"kind": "MERGE", "slug": slug, "size": "40"}) is False
+
+
+def test_a_revert_that_raced_the_auto_redeem_counts_as_done(tmp_path, monkeypatch):
+    venue, client = _venue(tmp_path)
+    past = int(time.time()) // 300 * 300 - 600
+    slug = f"btc-updown-5m-{past}"
+    client.markets[slug] = _market(slug)
+    balances = {"tok-up": 40_000_000, "tok-down": 40_000_000}
+    _held(monkeypatch, venue, balances)
+
+    def merge(*, condition_id, amount):
+        balances["tok-down"] = 0  # the auto-redeem lands first
+        raise RuntimeError("execution reverted")
+
+    client.merge_positions = merge
+    assert venue._run_chain({"kind": "MERGE", "slug": slug, "size": "40", "condition": "0x11"}) == gateway.AUTO_REDEEMED
+
+    def still_broken(*, condition_id, amount):
+        raise RuntimeError("execution reverted")
+
+    balances["tok-down"] = 40_000_000
+    client.merge_positions = still_broken
+    with pytest.raises(RuntimeError, match="reverted"):
+        venue._run_chain({"kind": "MERGE", "slug": slug, "size": "40", "condition": "0x11"})
+
+
+def test_a_busy_wallet_is_waited_for_instead_of_halting_the_window(tmp_path, monkeypatch):
+    """Polymarket's auto-redeem holds the wallet right when the next split goes out."""
+    venue, client = _venue(tmp_path)
+    clock = {"t": 0.0}
+    monkeypatch.setattr(venue, "_monotonic", lambda: clock["t"])
+    monkeypatch.setattr(venue, "_sleep", lambda s: clock.__setitem__("t", clock["t"] + s))
+    tries = {"n": 0}
+
+    class Handle:
+        def wait(self):
+            return SimpleNamespace(transaction_hash="0xsplit")
+
+    def split(*, condition_id, amount):
+        tries["n"] += 1
+        if tries["n"] < 4:
+            raise RuntimeError("RequestRejectedError: wallet busy: active action exists")
+        return Handle()
+
+    client.split_position = split
+    payload = {"kind": "SPLIT", "slug": f"btc-updown-5m-{BASE}", "size": "55", "condition": "0x11"}
+    assert venue._run_chain(payload) == "0xsplit" and tries["n"] == 4
+
+    # Still busy past the deadline: it fails, and the window halts as before.
+    tries["n"] = -10_000
+    clock["t"] = 0.0
+    with pytest.raises(RuntimeError, match="wallet busy"):
+        venue._run_chain(payload)
+    assert clock["t"] >= gateway.WALLET_BUSY_RETRY_SECONDS
+
+    # Any other rejection is not retried.
+    calls = {"n": 0}
+
+    def broken(*, condition_id, amount):
+        calls["n"] += 1
+        raise RuntimeError("insufficient balance")
+
+    client.split_position = broken
+    with pytest.raises(RuntimeError, match="insufficient"):
+        venue._run_chain(payload)
+    assert calls["n"] == 1

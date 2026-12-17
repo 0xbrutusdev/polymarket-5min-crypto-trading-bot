@@ -131,13 +131,30 @@ class StrategyConfig:
     # the time in the replay. 1 = only ever join the touch. 0 = off.
     fair_gap_withhold_ticks: int = 0
     # H2 Pull both asks for the final N seconds of the window. 0 = off.
-    quote_pause_final_seconds: int = 0
+    #
+    # 60 since Dec 2026. In the replay (460 windows, Dec 13-14, fills known
+    # to the engine 1 s late) shares sold after +240 s settled at -0.06 each
+    # and those sold between +60 and +240 at +0.03. Together with the fill
+    # cooldown below: -0.11 per window before, +0.19 after (t +2.0), and
+    # better than before on both the 300 windows it was chosen on (+0.26)
+    # and the 160 older ones it was not (+0.36).
+    quote_pause_final_seconds: int = 60
     # H3 Edge scales with the volatility of the time left:
     # edge = max(fair_edge, mult * sigma * sqrt(seconds_left)). 0 = off.
     fair_edge_vol_mult: Decimal = Decimal("0")
     # H4 After a fill on one outcome, withhold that outcome's ask for N
     # seconds so one sweep cannot take several clips in a row. 0 = off.
-    fill_cooldown_seconds: int = 0
+    #
+    # 10 since Dec 2026. The engine replaces each ask about once a second
+    # and learns of a fill late (about 1 s in live, 3-4 s in the simulation,
+    # whose public trade feed runs that far behind), so a move that takes
+    # one clip takes the next ones too before the lean cap has seen the
+    # first: windows ended 10-25 shares one-sided against a cap of 5. On its
+    # own, on the same 460 windows: +0.22 per window against no cooldown
+    # (paired t +2.7, positive on the seen and the unseen set), the
+    # per-window standard deviation down from 3.3 to 2.0 and the worst
+    # window from -11 to -5. 3 s and 10 s measure the same.
+    fill_cooldown_seconds: int = 10
     # --- Reference-gap knobs (Oct 16 2026), each off by default. On 203
     # simulated cycles 104 of 131 traded windows sold one side only; matched
     # pairs made +1.32 and the unmatched lean -31.80. The reference account
@@ -304,6 +321,25 @@ class AppConfig:
         return str(self.runtime_dir / "orders.jsonl")
 
 
+def _account_endpoints() -> tuple[str, str]:
+    """Polygon RPC list (POLYGON_RPC and ALCHEMY_KEYS, joined) and the funder.
+
+    POLYMARKET_FUNDER wins when set. Otherwise the deposit wallet is derived
+    from POLYMARKET_PRIVATE_KEY, so the key alone identifies the account.
+    """
+    from maker_bot.chain import derive_funder, rpc_urls_from_env
+
+    polygon_rpc = ",".join(rpc_urls_from_env())
+    funder = os.environ.get("POLYMARKET_FUNDER", "").strip()
+    private_key = os.environ.get("POLYMARKET_PRIVATE_KEY", "").strip()
+    if not funder and private_key:
+        try:
+            funder = derive_funder(private_key, polygon_rpc)
+        except Exception:
+            funder = ""
+    return polygon_rpc, funder
+
+
 def load_env_file(path: Path | None = None) -> None:
     """Load maker_bot/.env without overriding variables already set in the process."""
     env_path = path or Path(__file__).resolve().parent / ".env"
@@ -386,6 +422,7 @@ def load_config() -> AppConfig:
     except ValueError as exc:
         raise SystemExit(f"TRADING_MODE must be SIMULATION or LIVE, got {raw_mode!r}") from exc
     base = os.environ.get("BOT_DATA_DIR", "data/runtime")
+    polygon_rpc, funder = _account_endpoints()
     # Simulation writes local mints and demo fills. Live keeps a separate log
     # so those lines are not shown as exchange trades.
     root = os.path.join(base, "live" if mode is TradingMode.LIVE else "sim")
@@ -454,9 +491,9 @@ def load_config() -> AppConfig:
         state_path=os.path.join(root, "state.json"),
         decision_log_path=os.path.join(root, "decisions.jsonl"),
         emergency_stop_path=os.environ.get("EMERGENCY_STOP_FILE", os.path.join(base, "EMERGENCY_STOP")),
-        funder=os.environ.get("POLYMARKET_FUNDER", "").strip(),
+        funder=funder,
         signature_type=_int("POLYMARKET_SIGNATURE_TYPE", 3),
-        polygon_rpc=os.environ.get("POLYGON_RPC", "").strip(),
+        polygon_rpc=polygon_rpc,
         trading_capital=plan.capital if plan else None,
         simulation=SimulationConfig(
             starting_balance=_decimal("SIM_STARTING_BALANCE", str(plan.capital if plan else sim_defaults.starting_balance)),
@@ -511,6 +548,28 @@ def replace_file(scratch: "os.PathLike[str] | str", target: "os.PathLike[str] | 
             if attempt == 5:
                 raise
             time.sleep(0.02 * (attempt + 1))
+
+
+def archive_runtime(config: AppConfig) -> str | None:
+    """Move this mode's decision log, engine state, simulated account and order
+    history into `<runtime>/archive/<UTC time>/`, leaving a clean slate.
+    Returns the archive directory, or None when there was nothing to move.
+    Nothing is deleted, and nothing on the exchange or in the wallet changes."""
+    import time
+
+    files = [Path(p) for p in (config.decision_log_path, config.state_path, config.account_path, config.orders_log_path)]
+    files = [f for f in files if f.is_file()]
+    if not files:
+        return None
+    target = config.runtime_dir / "archive" / time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    suffix = 0
+    while target.exists():
+        suffix += 1
+        target = target.with_name(f"{target.name.split('_')[0]}_{suffix}")
+    target.mkdir(parents=True)
+    for file in files:
+        replace_file(file, target / file.name)
+    return str(target)
 
 
 def reset_runtime(config: AppConfig) -> None:

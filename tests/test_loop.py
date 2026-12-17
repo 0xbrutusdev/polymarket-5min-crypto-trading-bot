@@ -303,3 +303,36 @@ def test_a_slow_tick_pulls_the_quotes_until_the_loop_keeps_up_again(tmp_path):
     # Off at 0, and an operator pause is never cleared by it.
     engine.config = dataclasses.replace(engine.config, risk=dataclasses.replace(engine.config.risk, max_tick_ms=0))
     assert _slow_loop_guard(engine, BASE + 7, 9000, 0) == 0 and engine.quote_block is None
+
+
+def test_a_post_only_ask_the_bid_reached_first_is_not_an_error(tmp_path, sim_env):
+    """The venue's "order crosses book" means the market moved during the send."""
+    from maker_bot.adapter import OrderRejected
+    from maker_bot.loop import _send
+    from maker_bot.models import Side, WorkingOrder
+
+    class Venue:
+        simulated = True
+
+        def __init__(self, exc):
+            self.exc = exc
+
+        def __call__(self, payload):
+            raise self.exc
+
+    for i, exc in enumerate((RuntimeError("invalid post-only order: order crosses book"),
+                             OrderRejected("POST_ONLY_WOULD_CROSS", "0.50 <= bid 0.50"))):
+        engine = make_engine(tmp_path / str(i))
+        m = engine.ensure(BASE)
+        m.orders["o1"] = WorkingOrder("o1", "Up", Side.SELL, Decimal("0.50"), Decimal("5"))
+        payload = {"kind": "PLACE", "slug": m.slug, "order_id": "o1", "outcome": "Up", "side": "SELL", "price": "0.50", "size": "5"}
+        _send(engine.config, engine, Venue(exc), payload, quiet=True)
+        assert "o1" not in m.orders or not m.orders["o1"].live
+        assert not events(engine, "send_fail") and events(engine, "quote_crossed")
+
+    engine = make_engine(tmp_path / "other")
+    m = engine.ensure(BASE)
+    m.orders["o2"] = WorkingOrder("o2", "Up", Side.SELL, Decimal("0.50"), Decimal("5"))
+    _send(engine.config, engine, Venue(RuntimeError("insufficient balance")),
+          {"kind": "PLACE", "slug": m.slug, "order_id": "o2", "outcome": "Up", "side": "SELL", "price": "0.50", "size": "5"}, quiet=True)
+    assert events(engine, "send_fail")  # anything else is still an error

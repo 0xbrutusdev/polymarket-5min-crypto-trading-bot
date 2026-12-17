@@ -8,9 +8,9 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import threading
 import time
-import urllib.request
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -28,6 +28,13 @@ from maker_bot.portfolio import Engine
 # gamma's umaResolutionStatus stays empty for these markets and the CLOB
 # `winner` flag lags by a quarter of an hour.
 CTF_ADDRESS = "0x4D97DCd97eC945f40cF65F87097ACe5EA0476045"
+# Polymarket V2 position manager (ERC-1155). btc-updown-5m markets are "v2":
+# their shares are held here, and Polymarket's auto-redeem operator pays the
+# winning side out of it about half a minute after the window closes, before
+# our own merge (+358 s) and redeem (+366 s) are due.
+POSITION_MANAGER = "0x006F54F7f9A22e0000CC2AB60031000000ae9fEF"
+_SEL_BALANCE_OF = "00fdd58e"
+AUTO_REDEEMED = "auto-redeemed"
 _SEL_PAYOUT_DENOMINATOR = "dd34de67"
 _SEL_PAYOUT_NUMERATORS = "0504c814"
 # Give up polling a dead order after this many failed reads.
@@ -38,6 +45,12 @@ RESOLUTION_POLL_SECONDS = 5.0
 # Without the feed (or when it is down) every unreconciled order is polled
 # each tick, as before.
 SLOW_POLL_SECONDS = 10
+# A relayer "wallet busy" rejection is retried for this long, pausing between
+# tries, on top of the library's own ~22 s. A split goes out ~293 s before its
+# window opens, so even the full wait leaves it minutes to land.
+WALLET_BUSY_RETRY_SECONDS = 180.0
+WALLET_BUSY_PAUSE_SECONDS = 5.0
+_WALLET_BUSY = re.compile(r"wallet busy|active action|in-flight action", re.IGNORECASE)
 # How long run_loop waits for in-flight relayer transactions on exit.
 CHAIN_DRAIN_SECONDS = 30.0
 
@@ -302,22 +315,27 @@ class PolymarketVenue:
         private_key = os.environ.get("POLYMARKET_PRIVATE_KEY") or ""
         if not private_key or not config.funder:
             raise GaslessNotConfigured("POLYMARKET_PRIVATE_KEY and POLYMARKET_FUNDER are required")
+        from maker_bot.chain import sdk_environment
+
+        environment = sdk_environment(config.polygon_rpc)
         api_key = load_or_mint_api_key(
             BuilderApiKey,
             RelayerApiKey,
-            lambda: _mint_builder_key(SecureClient, private_key, config.funder),
+            lambda: _mint_builder_key(SecureClient, private_key, config.funder, environment),
         )
         client = SecureClient.create(
             private_key=private_key,
             wallet=config.funder,
             api_key=api_key,
+            environment=environment,
         )
         if not client.is_gasless_ready():
             raise GaslessNotConfigured("the relayer rejected this signer; no order will be sent")
+        ensure_trading_approvals(client)
         cache = Path(config.state_path).parent / "markets.json"
         feed = None
         if os.environ.get("USER_FEED", "1").strip().lower() not in {"0", "false", "no", "off"}:
-            feed = UserFeed(_async_client_factory(private_key, config.funder, client.credentials))
+            feed = UserFeed(_async_client_factory(private_key, config.funder, client.credentials, environment))
             feed.start()
         return cls(client, rpc=config.polygon_rpc, cache_path=cache, feed=feed)
 
@@ -347,16 +365,80 @@ class PolymarketVenue:
         """Worker thread: submit the relayer transaction and wait for it to land."""
         kind = payload["kind"]
         condition = payload["condition"]
-        if kind == "SPLIT":
-            handle = self.client.split_position(condition_id=condition, amount=_base_units(payload["size"]))
-        elif kind == "MERGE":
-            handle = self.client.merge_positions(condition_id=condition, amount=_base_units(payload["size"]))
-        elif kind == "REDEEM":
-            handle = self.client.redeem_positions(condition_id=condition)
-        else:
+        if kind not in {"SPLIT", "MERGE", "REDEEM"}:
             raise RuntimeError(f"unsupported action {kind}")
-        outcome = handle.wait()
-        return str(outcome.transaction_hash)
+        if kind != "SPLIT" and self._venue_redeemed(payload):
+            return AUTO_REDEEMED
+        deadline = self._monotonic() + WALLET_BUSY_RETRY_SECONDS
+        while True:
+            try:
+                if kind == "SPLIT":
+                    handle = self.client.split_position(condition_id=condition, amount=_base_units(payload["size"]))
+                elif kind == "MERGE":
+                    handle = self.client.merge_positions(condition_id=condition, amount=_base_units(payload["size"]))
+                else:
+                    handle = self.client.redeem_positions(condition_id=condition)
+                outcome = handle.wait()
+                return str(outcome.transaction_hash)
+            except Exception as exc:
+                # The auto-redeem may have landed between our read and our send.
+                if kind != "SPLIT" and self._venue_redeemed(payload):
+                    return AUTO_REDEEMED
+                # The relayer runs one action per wallet. Polymarket's own
+                # auto-redeem of the window that just closed holds it for
+                # longer than the library's ~22 s of retries, right when the
+                # next split goes out. Nothing was submitted; wait and resend.
+                if not _wallet_busy(exc) or self._monotonic() >= deadline:
+                    raise
+                self._sleep(WALLET_BUSY_PAUSE_SECONDS)
+
+    @staticmethod
+    def _sleep(seconds: float) -> None:
+        time.sleep(seconds)
+
+    def _held_units(self, token_id: str) -> int | None:
+        """Base units of one outcome token the wallet holds, or None when it cannot be read."""
+        wallet = str(getattr(self.client, "wallet", "") or "")
+        if not self.rpc or not wallet:
+            return None
+        from maker_bot.chain import eth_call
+
+        data = _SEL_BALANCE_OF + wallet[2:].lower().rjust(64, "0") + hex(int(token_id))[2:].rjust(64, "0")
+        try:
+            total = 0
+            for contract in (POSITION_MANAGER, CTF_ADDRESS):
+                result = eth_call(self.rpc, contract, data) or "0x0"
+                total += int(result, 16) if result not in ("0x", "") else 0
+            return total
+        except Exception:
+            return None
+
+    def _venue_redeemed(self, payload: dict) -> bool:
+        """True when Polymarket's auto-redeem already paid what this MERGE or REDEEM would.
+
+        A pair is one winner and one loser, so redeeming the winner returns
+        the same collateral as merging the pair. Only a closed window
+        qualifies, and only when the chain shows it: for a REDEEM the winner
+        balance is gone; for a MERGE one side is gone while the other still
+        covers the merge. Anything else is sent as usual and fails loudly.
+        """
+        try:
+            start = int(str(payload["slug"]).rsplit("-", 1)[1])
+            legs = self._legs(payload["slug"])
+        except Exception:
+            return False
+        if time.time() < start + 300:
+            return False
+        up, down = self._held_units(legs.up), self._held_units(legs.down)
+        if up is None or down is None:
+            return False
+        if payload["kind"] == "REDEEM":
+            winner = payload.get("winner")
+            if winner not in {"Up", "Down"}:
+                return False
+            return (up if winner == "Up" else down) == 0
+        size = _base_units(payload["size"])
+        return min(up, down) == 0 and max(up, down) >= size
 
     def book(self, now: int) -> BookTop | None:
         start = window_start_for(now)
@@ -415,6 +497,11 @@ class PolymarketVenue:
                 result = self._payout(legs)
             except Exception:
                 return False, None
+            if not result[0]:
+                # V2 markets never report on the legacy CTF contract, so its
+                # payoutDenominator stays 0 for them. Gamma's closed flag with
+                # a 0/1 price is the signal there.
+                result = self._gamma_resolution(slug)
         else:
             result = self._gamma_resolution(slug)
         if result[0]:
@@ -424,8 +511,6 @@ class PolymarketVenue:
 
     @staticmethod
     def _monotonic() -> float:
-        import time
-
         return time.monotonic()
 
     def _payout(self, legs: Legs) -> tuple[bool, str | None]:
@@ -670,19 +755,39 @@ def persist_builder_credentials(
     env_path.write_text("\n".join(out) + "\n", encoding="utf-8")
 
 
-def _async_client_factory(private_key: str, funder: str, credentials) -> Callable[[], Awaitable[Any]]:
+def _wallet_busy(exc: BaseException) -> bool:
+    """The relayer refused because another action on this wallet is still running."""
+    return bool(_WALLET_BUSY.search(str(exc)))
+
+
+def ensure_trading_approvals(client) -> None:
+    """Grant any missing exchange approval before the first order.
+
+    A deposit wallet that has never traded lacks them, and every order is then
+    refused. The library checks on-chain and skips what is already granted;
+    the grant is a gasless relayer transaction.
+    """
+    try:
+        client.setup_trading_approvals()
+    except Exception as exc:
+        raise GaslessNotConfigured(f"could not confirm trading approvals: {_redact(str(exc))}") from exc
+
+
+def _async_client_factory(private_key: str, funder: str, credentials, environment=None) -> Callable[[], Awaitable[Any]]:
     """Closure for the user feed. The key is captured here, not stored on the feed."""
 
     async def connect():
         from polymarket import AsyncSecureClient
 
-        return await AsyncSecureClient.create(private_key=private_key, wallet=funder, credentials=credentials)
+        kwargs = {} if environment is None else {"environment": environment}
+        return await AsyncSecureClient.create(private_key=private_key, wallet=funder, credentials=credentials, **kwargs)
 
     return connect
 
 
-def _mint_builder_key(client_type, private_key: str, funder: str):
-    bootstrap = client_type.create(private_key=private_key, wallet=funder)
+def _mint_builder_key(client_type, private_key: str, funder: str, environment=None):
+    kwargs = {} if environment is None else {"environment": environment}
+    bootstrap = client_type.create(private_key=private_key, wallet=funder, **kwargs)
     try:
         return bootstrap.create_builder_api_key()
     finally:
@@ -717,15 +822,9 @@ def _first(paginator):
 
 
 def _eth_call_uint(rpc: str, data_hex: str) -> int:
-    body = json.dumps(
-        {"jsonrpc": "2.0", "id": 1, "method": "eth_call", "params": [{"to": CTF_ADDRESS, "data": "0x" + data_hex}, "latest"]}
-    ).encode("utf-8")
-    request = urllib.request.Request(rpc, data=body, headers={"Content-Type": "application/json", "User-Agent": "maker-bot"})
-    with urllib.request.urlopen(request, timeout=8) as response:
-        payload = json.loads(response.read().decode("utf-8"))
-    if "error" in payload:
-        raise RuntimeError(str(payload["error"]))
-    result = str(payload.get("result") or "0x0")
+    from maker_bot.chain import eth_call
+
+    result = eth_call(rpc, CTF_ADDRESS, data_hex) or "0x0"
     return int(result, 16) if result not in ("0x", "") else 0
 
 
