@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -44,6 +45,12 @@ RESOLUTION_POLL_SECONDS = 5.0
 # Without the feed (or when it is down) every unreconciled order is polled
 # each tick, as before.
 SLOW_POLL_SECONDS = 10
+# A relayer "wallet busy" rejection is retried for this long, pausing between
+# tries, on top of the library's own ~22 s. A split goes out ~293 s before its
+# window opens, so even the full wait leaves it minutes to land.
+WALLET_BUSY_RETRY_SECONDS = 180.0
+WALLET_BUSY_PAUSE_SECONDS = 5.0
+_WALLET_BUSY = re.compile(r"wallet busy|active action|in-flight action", re.IGNORECASE)
 # How long run_loop waits for in-flight relayer transactions on exit.
 CHAIN_DRAIN_SECONDS = 30.0
 
@@ -362,20 +369,32 @@ class PolymarketVenue:
             raise RuntimeError(f"unsupported action {kind}")
         if kind != "SPLIT" and self._venue_redeemed(payload):
             return AUTO_REDEEMED
-        try:
-            if kind == "SPLIT":
-                handle = self.client.split_position(condition_id=condition, amount=_base_units(payload["size"]))
-            elif kind == "MERGE":
-                handle = self.client.merge_positions(condition_id=condition, amount=_base_units(payload["size"]))
-            else:
-                handle = self.client.redeem_positions(condition_id=condition)
-            outcome = handle.wait()
-        except Exception:
-            # The auto-redeem may have landed between our read and our send.
-            if kind != "SPLIT" and self._venue_redeemed(payload):
-                return AUTO_REDEEMED
-            raise
-        return str(outcome.transaction_hash)
+        deadline = self._monotonic() + WALLET_BUSY_RETRY_SECONDS
+        while True:
+            try:
+                if kind == "SPLIT":
+                    handle = self.client.split_position(condition_id=condition, amount=_base_units(payload["size"]))
+                elif kind == "MERGE":
+                    handle = self.client.merge_positions(condition_id=condition, amount=_base_units(payload["size"]))
+                else:
+                    handle = self.client.redeem_positions(condition_id=condition)
+                outcome = handle.wait()
+                return str(outcome.transaction_hash)
+            except Exception as exc:
+                # The auto-redeem may have landed between our read and our send.
+                if kind != "SPLIT" and self._venue_redeemed(payload):
+                    return AUTO_REDEEMED
+                # The relayer runs one action per wallet. Polymarket's own
+                # auto-redeem of the window that just closed holds it for
+                # longer than the library's ~22 s of retries, right when the
+                # next split goes out. Nothing was submitted; wait and resend.
+                if not _wallet_busy(exc) or self._monotonic() >= deadline:
+                    raise
+                self._sleep(WALLET_BUSY_PAUSE_SECONDS)
+
+    @staticmethod
+    def _sleep(seconds: float) -> None:
+        time.sleep(seconds)
 
     def _held_units(self, token_id: str) -> int | None:
         """Base units of one outcome token the wallet holds, or None when it cannot be read."""
@@ -734,6 +753,11 @@ def persist_builder_credentials(
     for name in missing:
         out.append(f"{name}={values[name]}")
     env_path.write_text("\n".join(out) + "\n", encoding="utf-8")
+
+
+def _wallet_busy(exc: BaseException) -> bool:
+    """The relayer refused because another action on this wallet is still running."""
+    return bool(_WALLET_BUSY.search(str(exc)))
 
 
 def ensure_trading_approvals(client) -> None:

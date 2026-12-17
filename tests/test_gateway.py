@@ -447,3 +447,45 @@ def test_a_revert_that_raced_the_auto_redeem_counts_as_done(tmp_path, monkeypatc
     client.merge_positions = still_broken
     with pytest.raises(RuntimeError, match="reverted"):
         venue._run_chain({"kind": "MERGE", "slug": slug, "size": "40", "condition": "0x11"})
+
+
+def test_a_busy_wallet_is_waited_for_instead_of_halting_the_window(tmp_path, monkeypatch):
+    """Polymarket's auto-redeem holds the wallet right when the next split goes out."""
+    venue, client = _venue(tmp_path)
+    clock = {"t": 0.0}
+    monkeypatch.setattr(venue, "_monotonic", lambda: clock["t"])
+    monkeypatch.setattr(venue, "_sleep", lambda s: clock.__setitem__("t", clock["t"] + s))
+    tries = {"n": 0}
+
+    class Handle:
+        def wait(self):
+            return SimpleNamespace(transaction_hash="0xsplit")
+
+    def split(*, condition_id, amount):
+        tries["n"] += 1
+        if tries["n"] < 4:
+            raise RuntimeError("RequestRejectedError: wallet busy: active action exists")
+        return Handle()
+
+    client.split_position = split
+    payload = {"kind": "SPLIT", "slug": f"btc-updown-5m-{BASE}", "size": "55", "condition": "0x11"}
+    assert venue._run_chain(payload) == "0xsplit" and tries["n"] == 4
+
+    # Still busy past the deadline: it fails, and the window halts as before.
+    tries["n"] = -10_000
+    clock["t"] = 0.0
+    with pytest.raises(RuntimeError, match="wallet busy"):
+        venue._run_chain(payload)
+    assert clock["t"] >= gateway.WALLET_BUSY_RETRY_SECONDS
+
+    # Any other rejection is not retried.
+    calls = {"n": 0}
+
+    def broken(*, condition_id, amount):
+        calls["n"] += 1
+        raise RuntimeError("insufficient balance")
+
+    client.split_position = broken
+    with pytest.raises(RuntimeError, match="insufficient"):
+        venue._run_chain(payload)
+    assert calls["n"] == 1
