@@ -94,6 +94,8 @@ def describe(record: dict) -> str:
         return f"sent {get('kind')} -> {get('external_id')}"
     if event == "send_fail":
         return f"{get('kind')} failed: {get('error')}"
+    if event == "quote_crossed":
+        return f"{get('outcome')} ask @ {get('price')} not placed: the bid reached it first; re-quoted next tick"
     if event == "merge":
         return f"merged {get('size')} pairs back to USDC"
     if event == "redeem":
@@ -285,6 +287,9 @@ class TerminalState:
         elif event == "send_fail" and record.get("kind") == "PLACE" and row is not None:
             row["reject_reason"] = record.get("error")
             self._close(order_id, "REJECTED", at)
+        elif event == "quote_crossed" and row is not None:
+            row["reject_reason"] = "bid reached the ask first"
+            self._close(order_id, "NOT_PLACED", at)
         elif event == "fill" and row is not None and order_id not in self._has_ticket:
             filled = Decimal(str(row["filled"])) + Decimal(str(record.get("size") or 0))
             row["filled"] = str(filled)

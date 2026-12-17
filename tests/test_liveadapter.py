@@ -344,3 +344,27 @@ def test_a_closed_window_is_not_reconciled(tmp_path, live_env):
     assert _reconcile_positions(engine, venue, BASE + 200, strikes) == 1  # open window: a real gap
     assert _reconcile_positions(engine, venue, BASE + 330, strikes) == 0  # closed: the auto-redeem
     assert m.phase is Phase.QUOTING and not strikes
+
+
+def test_an_ask_the_live_bid_has_reached_is_refused_before_it_is_sent(tmp_path, live_env):
+    """The tick read bid 0.51; by the send the websocket bid is 0.53."""
+    from maker_bot.adapter import OrderRejected
+
+    class Market:
+        def bid(self, outcome, *, slug=None, wall=None):
+            return D("0.53")
+
+        def follow(self, *a, **k):
+            pass
+
+        def top(self, now):
+            return None
+
+    adapter, venue, _ = _adapter(tmp_path)
+    adapter.market = Market()
+    sent_before = len(venue.sent) if hasattr(venue, "sent") else None
+    with pytest.raises(OrderRejected, match="POST_ONLY_WOULD_CROSS"):
+        adapter(_place(price="0.52"))
+    if sent_before is not None:
+        assert len(venue.sent) == sent_before
+    assert adapter(_place(order_id="o2", price="0.54")) == "ext-1"

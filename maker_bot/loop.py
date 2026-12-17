@@ -444,11 +444,26 @@ def _dispatch_resting_cancels(config: AppConfig, engine: Engine, venue: Venue, q
             )
 
 
+def crossed_book(exc: BaseException) -> bool:
+    """A post-only ask refused because the bid reached it before it landed.
+
+    Not a fault: the market moved between the tick's read and the send.
+    Nothing traded, and the next tick quotes again from the new book."""
+    if getattr(exc, "reason", "") == "POST_ONLY_WOULD_CROSS":
+        return True
+    return "crosses book" in str(exc).lower()
+
+
 def _send(config: AppConfig, engine: Engine, venue: Venue, payload: dict, quiet: bool = False) -> None:
     try:
         external_id = send(config, payload, venue)
     except Exception as exc:
         message = _redact(str(exc))
+        if payload["kind"] == "PLACE" and crossed_book(exc):
+            engine._log({"event": "quote_crossed", "slug": payload["slug"], "order_id": payload.get("order_id", ""),
+                         "outcome": payload.get("outcome"), "price": payload.get("price"), "error": message})
+            _drop_local_order(engine, payload.get("order_id", ""))
+            return
         engine._log(
             {
                 "event": "send_fail",

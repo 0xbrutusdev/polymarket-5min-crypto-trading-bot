@@ -183,6 +183,17 @@ class LiveExecutionAdapter:
         bid = None
         if top is not None:
             bid = top.bid if outcome == "Up" else (ONE - top.ask if top.ask is not None else None)
+        if self.market is not None:
+            # The tick priced this ask off the book as it was at the start of
+            # the tick. Check it against the live websocket bid as it is now,
+            # so an ask the market has since reached is not sent only for the
+            # venue to refuse it as crossing.
+            try:
+                fresh = self.market.bid(outcome, slug=slug)
+            except Exception:
+                fresh = None
+            if fresh is not None and (bid is None or fresh > bid):
+                bid = fresh
         try:
             validate_payload(payload, tick=tick, min_size=strategy.min_order_size,
                              max_size=self.config.risk.max_order_size, bid=bid)

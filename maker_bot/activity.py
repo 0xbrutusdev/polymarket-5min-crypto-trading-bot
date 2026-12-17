@@ -269,6 +269,9 @@ class Book:
         if event == "send_fail":
             self._drop_failed(record)
             return None
+        if event == "quote_crossed":
+            self._drop_failed({**record, "kind": "PLACE"})
+            return None
         return record
 
     def _drop_failed(self, record: dict) -> None:
