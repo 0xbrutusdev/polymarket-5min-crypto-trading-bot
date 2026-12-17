@@ -40,7 +40,7 @@ from maker_bot.diagnostics import HORIZONS, WINDOW_SECONDS, _fair_outcome, bucke
 from maker_bot.fillmodel import TICK, ReconstructedBook
 from maker_bot.strategy import sigma_per_second
 
-ADDRESS = "0x361528e242bc6cc789ac8da6fd5cb98046178fdf"
+ADDRESS = "0x1afaaa7415f30d8f83b91a54534e0e04f2ac4370"
 DATA_API = "https://data-api.polymarket.com/v2/activity"
 SLUG_PREFIX = "btc-updown-5m-"
 DEFAULT_CACHE = Path("data/reference/activity.json")
