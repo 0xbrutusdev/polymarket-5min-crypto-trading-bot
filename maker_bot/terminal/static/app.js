@@ -314,10 +314,6 @@
       tipExtra: (row) => [{ name: 'Bid / ask', value: priceFmt(row.bid ?? NaN) + ' / ' + priceFmt(row.ask ?? NaN) }],
     }),
     btc: new Chart($('c-btc'), { series: [{ key: 'btc', name: 'BTC spot', color: C.s1 }], yFmt: (v) => fmt(v, 0), minPad: 5 }),
-    pnl: new Chart($('c-pnl'), {
-      series: [{ key: 'total', name: 'Total, open positions marked', color: C.s1 }, { key: 'realized', name: 'Realized', color: C.s2, step: true }],
-      yFmt: (v) => signed(v, 2), zero: true, minPad: 0.5, empty: 'PnL appears once the bot has run for a few seconds',
-    }),
   };
   function legend(host, items) {
     host.replaceChildren();
@@ -327,7 +323,6 @@
     }
   }
   legend($('lg-price'), [[C.s1, 'Market mid'], [C.s1, 'Bid to ask', 'band'], [C.s3, 'Fair value'], [C.s2, 'Our asks (Down as 1 − price)'], [C.s2, 'Our fills', 'dot']]);
-  legend($('lg-pnl'), [[C.s1, 'Total, open positions marked'], [C.s2, 'Realized']]);
 
   function renderCharts() {
     const m = S.f.market || {};
@@ -347,11 +342,6 @@
     charts.price.set(rows, { xDomain: domain, dots });
     const beat = n(m.beat);
     charts.btc.set(rows, { xDomain: domain, refs: Number.isFinite(beat) ? [{ y: beat, label: 'Price to beat ' + fmt(beat, 2) }] : [] });
-    const stride = Math.ceil(S.equity.length / 1500) || 1;
-    const eq = [];
-    for (let i = 0; i < S.equity.length; i += stride) eq.push({ x: S.equity[i][0], total: S.equity[i][1], realized: S.equity[i][2] });
-    if (stride > 1 && S.equity.length) { const z = S.equity[S.equity.length - 1]; eq.push({ x: z[0], total: z[1], realized: z[2] }); }
-    charts.pnl.set(eq);
   }
 
   // ---------------------------------------------------------------- header
@@ -433,7 +423,7 @@
   }
 
   // ---------------------------------------------------------------- account cards
-  // Polymarket-style: Portfolio | Profit/Loss with ranges | this bot's own figures.
+  // Polymarket-style: Portfolio | Profit/Loss with ranges.
   // LIVE reads the wallet from Polymarket's public API (frame.polymarket);
   // SIMULATION shows the paper account in the same layout.
   const RANGES = [['1d', '1D'], ['1w', '1W'], ['1m', '1M'], ['all', 'ALL']];
@@ -476,7 +466,7 @@
   function line(host, k, v, cls) { const r = el('div', 'arow'); r.appendChild(el('span', 'k', k)); r.appendChild(el('span', 'v ' + (cls || ''), v)); host.appendChild(r); }
 
   function renderTiles() {
-    const host = $('tiles'), p = S.f.pnl || {}, a = S.account || {}, risk = (S.config || {}).risk || {}, pm = S.f.polymarket;
+    const host = $('tiles'), p = S.f.pnl || {}, a = S.account || {}, pm = S.f.polymarket;
     const sig = JSON.stringify([p, a, S.f.exposure, S.cycles.length, pm && [pm.updated, pm.cash, pm.positions, pm.error],
       S.pnlRange, pm ? 0 : S.equity.length]);
     if (S.sig.tiles === sig) return; S.sig.tiles = sig;
@@ -541,19 +531,6 @@
       line(br, 'Fills', String(r.trades));
     }
     pl.appendChild(br);
-
-    // This bot
-    const bt = card(host, 'botcard');
-    bt.appendChild(el('div', 'ahead')).appendChild(el('span', 'atitle', 'This bot'));
-    const wins = S.cycles.filter((c) => c.pnl > 0).length;
-    line(bt, 'Realized, session', smoney(p.realized), signCls(p.realized));
-    line(bt, 'Today (UTC) / loss limit', smoney(p.today) + ' / ' + money(risk.max_daily_loss), signCls(p.today));
-    line(bt, 'Exposure / limit', money(S.f.exposure) + ' / ' + money(risk.max_total_exposure));
-    line(bt, 'Win rate', (S.cycles.length ? Math.round(100 * wins / S.cycles.length) + '%' : '-') + ' of ' + S.cycles.length + ' windows');
-    if (a.capital) {
-      const c = a.capital;
-      line(bt, 'Trading capital', c.stopped ? 'drawdown stop: not trading' : money(c.equity) + ', next split ' + fmt(c.next_split, 0), c.stopped ? 'neg' : '');
-    }
   }
 
   // ---------------------------------------------------------------- book, tape, positions, risk
