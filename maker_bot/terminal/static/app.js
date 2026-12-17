@@ -46,7 +46,7 @@
     f: {}, status: {}, account: {}, config: null, controls: true,
     closed: new Map(), fills: [], logs: [], cycles: [], marks: [], equity: [],
     tab: 'orders', logLevel: 'info', logText: '', connected: false, lastFrame: 0,
-    hist: null, histHours: 0, histAt: 0, sig: {}, dirty: {}, cfgBuilt: '',
+    sig: {}, dirty: {}, cfgBuilt: '',
   };
   const CAPS = { fills: 1500, logs: 3000, cycles: 5000, marks: 900, equity: 6000 };
 
@@ -267,37 +267,6 @@
         for (const extra of (o.tipExtra ? o.tipExtra(row, this.extra) : [])) lines.push(extra);
         showTip(this.hover.cx, this.hover.cy, o.xTip ? o.xTip(row) : clock(row.x), lines);
       }
-    }
-  }
-
-  class Bars extends Chart {
-    draw() {
-      const F = this.frame();
-      const { g, w, h, l, r, t, b } = F;
-      const rows = this.rows;
-      if (!rows.length) { this.empty(g, w, h); return; }
-      let lo = 0, hi = 0;
-      for (const row of rows) { lo = Math.min(lo, row.v); hi = Math.max(hi, row.v); }
-      const pad = Math.max((hi - lo) * 0.1, 0.05); lo -= lo < 0 ? pad : 0; hi += hi > 0 ? pad : 0;
-      if (hi === lo) hi = lo + 1;
-      const Y = (v) => b - ((v - lo) / (hi - lo)) * (b - t);
-      this.yAxis(F, lo, hi, Y);
-      const slot = (r - l) / rows.length, bw = Math.max(1, Math.min(24, slot - 2)), zero = Y(0);
-      let hit = -1;
-      if (this.hover) hit = Math.max(0, Math.min(rows.length - 1, Math.floor((this.hover.x - l) / slot)));
-      rows.forEach((row, i) => {
-        const x = l + i * slot + (slot - bw) / 2, y = Y(row.v), rad = Math.min(4, bw / 2, Math.abs(y - zero));
-        g.fillStyle = row.v >= 0 ? C.s1 : C.loss;
-        g.globalAlpha = hit === -1 || hit === i ? 1 : 0.55;
-        g.beginPath();
-        if (row.v >= 0) g.roundRect(x, y, bw, zero - y, [rad, rad, 0, 0]); else g.roundRect(x, zero, bw, y - zero, [0, 0, rad, rad]);
-        g.fill();
-      });
-      g.globalAlpha = 1;
-      g.strokeStyle = C.axis; g.lineWidth = 1; g.beginPath(); g.moveTo(l, Math.round(zero) + 0.5); g.lineTo(r, Math.round(zero) + 0.5); g.stroke();
-      g.fillStyle = C.muted; g.textBaseline = 'top'; g.textAlign = 'left'; g.fillText(rows[0].label, l, b + 5);
-      g.textAlign = 'right'; g.fillText(rows[rows.length - 1].label, r, b + 5);
-      if (hit >= 0) showTip(this.hover.cx, this.hover.cy, rows[hit].title, rows[hit].tip);
     }
   }
 
@@ -657,7 +626,7 @@
 
   const TABS = [
     ['orders', 'Open orders'], ['history', 'Order history'], ['fills', 'Fills'], ['cycles', 'Windows'],
-    ['perf', 'Performance'], ['logs', 'Logs'], ['config', 'Strategy and risk'], ['health', 'Health'],
+    ['logs', 'Logs'], ['config', 'Strategy and risk'], ['health', 'Health'],
   ];
   function renderTabBar() {
     const sig = S.tab + (S.f.open_orders || []).length + ':' + ((S.f.counts || {}).error || 0);
@@ -714,8 +683,6 @@
       renderConfig(host);
     } else if (S.tab === 'health') {
       renderHealth(host);
-    } else if (S.tab === 'perf') {
-      renderPerf(host);
     }
   }
 
@@ -827,60 +794,6 @@
       if (res) { flash('Applied ' + res.applied.length + ' change(s). They take effect on the next tick.', 'warn'); S.dirty = {}; S.cfgBuilt = ''; }
     };
     host.replaceChildren(wrap);
-  }
-
-  let perfCharts = null;
-  async function loadHistory() {
-    try {
-      const res = await fetch('/api/history?hours=' + S.histHours);
-      S.hist = await res.json(); S.histAt = Date.now(); S.sig.perf = null;
-      if (S.tab === 'perf') renderTabs();
-    } catch (err) { /* the next refresh retries */ }
-  }
-  function renderPerf(host) {
-    if (!host.querySelector('.perf')) {
-      const bar = el('div', 'toolbar');
-      const sel = el('select');
-      for (const [v, t] of [[0, 'Whole log'], [24, 'Last 24 hours'], [6, 'Last 6 hours'], [1, 'Last hour']]) {
-        const o = el('option', '', t); o.value = v; if (v === S.histHours) o.selected = true; sel.appendChild(o);
-      }
-      sel.onchange = () => { S.histHours = Number(sel.value); loadHistory(); };
-      bar.appendChild(el('span', 'dim', 'Settled windows from the decision log on disk'));
-      bar.appendChild(sel);
-      const stats = el('div', 'stats'), grid = el('div', 'perf');
-      const a = el('div'), b = el('div');
-      a.appendChild(el('h2', '', 'Cumulative realized PnL, USDC')); const ca = el('div', 'chart'); a.appendChild(ca);
-      b.appendChild(el('h2', '', 'PnL per settled window, USDC (blue gain, red loss)')); const cb = el('div', 'chart'); b.appendChild(cb);
-      grid.appendChild(a); grid.appendChild(b);
-      host.replaceChildren(bar, stats, grid);
-      perfCharts = {
-        cum: new Chart(ca, { series: [{ key: 'cum', name: 'Cumulative PnL', color: C.s1 }], yFmt: (v) => signed(v, 2), zero: true, minPad: 0.5, empty: 'No settled windows in this range' }),
-        bars: new Bars(cb, { yFmt: (v) => signed(v, 2), zero: true, empty: 'No settled windows in this range' }),
-      };
-      S.sig.perf = null;
-      if (!S.hist || Date.now() - S.histAt > 30000) loadHistory();
-    }
-    if (Date.now() - S.histAt > 60000) { S.histAt = Date.now(); loadHistory(); }
-    const rep = S.hist;
-    if (!rep || !rep.summary) return;
-    const sig = JSON.stringify(rep.summary) + rep.hours;
-    if (S.sig.perf === sig) return; S.sig.perf = sig;
-    const s = rep.summary, pct = (v) => (v == null ? '-' : Math.round(v * 100) + '%');
-    host.querySelector('.stats').replaceChildren(kv([
-      ['Settled windows', s.cycles + ' (' + s.traded + ' traded)'], ['Total PnL', signed(s.total)], ['Mean per window', signed(s.mean, 3)],
-      ['Median per window', signed(s.median, 3)], ['Standard deviation', fmt(s.stdev, 3)], ['Win rate', pct(s.win_rate)],
-      ['Best window', signed(s.best)], ['Worst window', signed(s.worst)], ['Max drawdown', signed(s.max_drawdown)],
-      ['t-statistic of the mean', s.t_stat], ['Daily Sharpe (288 windows)', s.sharpe_daily], ['Sold the eventual winner', pct(s.sold_winner_pct)],
-      ['Fills', s.fills], ['Shares sold per window', s.shares_per_window], ['Sold notional', fmt(s.volume)],
-      ['Rebate estimate, not in PnL', signed(s.rebate_est)], ['One-sided windows', s.one_sided], ['Mean lean, shares', s.mean_lean],
-    ]));
-    perfCharts.cum.set((rep.equity || []).map(([x, cum]) => ({ x, cum })));
-    const recent = S.hist.equity ? rep.equity.slice(-80) : [];
-    let prev = rep.equity.length > recent.length ? rep.equity[rep.equity.length - recent.length - 1][1] : 0;
-    perfCharts.bars.set(recent.map(([x, cum]) => {
-      const v = cum - prev; prev = cum;
-      return { v, label: clock(x - 300, false), title: 'Window ' + clock(x - 300, false) + ' to ' + clock(x, false), tip: [{ name: 'PnL', value: signed(v, 3) }, { name: 'Cumulative', value: signed(cum, 2) }] };
-    }));
   }
 
   // ---------------------------------------------------------------- controls

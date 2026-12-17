@@ -181,9 +181,6 @@ input:disabled, select:disabled { opacity: .55; }
 .kv div { display: flex; justify-content: space-between; gap: 10px; border-bottom: 1px solid #1c2026; padding: 2px 0; }
 .kv div span:first-child { color: var(--muted); }
 .kv div span:last-child { text-align: right; word-break: break-all; }
-.perf { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
-.perf .chart { height: 150px; }
-@media (max-width: 800px) { .perf { grid-template-columns: minmax(0, 1fr); } }
 
 .tooltip { position: fixed; z-index: 20; pointer-events: none; background: #0d0f12; border: 1px solid var(--axis);
   border-radius: 4px; padding: 6px 8px; font-size: 11px; box-shadow: 0 4px 14px rgba(0, 0, 0, .5); min-width: 120px; }
