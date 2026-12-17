@@ -119,3 +119,16 @@ def test_backfill_recognises_a_socket_trade_written_differently():
     feed.set_connected(SLUG, True)
     assert feed.ingest_trade(SLUG, Print(999, "Up", "BUY", D("0.5"), D("10"), ts_exact=999.5, tx="0xAB"))
     assert not feed.ingest_trade(SLUG, Print(999, "Up", "BUY", D("0.50"), D("10.000000"), tx="0xab"), source="backfill")
+
+
+def test_flow_totals_the_whole_window_by_outcome_and_side():
+    feed, _ = _feed()
+    feed.ingest_trade(SLUG, Print(990, "Up", "BUY", D("0.6"), D("10"), tx="0x1"))
+    feed.ingest_trade(SLUG, Print(991, "Down", "SELL", D("0.4"), D("5"), tx="0x2"))
+    feed.ingest_trade(SLUG, Print(992, "Down", "BUY", D("0.4"), D("2.5"), tx="0x3"))
+    flow = feed.flow(slug=SLUG)
+    assert flow["window"]["usd"]["Up"]["BUY"] == 6.0
+    assert flow["window"]["usd"]["Down"] == {"BUY": 1.0, "SELL": 2.0}
+    assert flow["window"]["shares"]["Down"] == {"BUY": 2.5, "SELL": 5.0}
+    assert len(flow["trades"]) == 3
+    assert feed.flow(slug="btc-updown-5m-0") == {"window": None, "trades": []}

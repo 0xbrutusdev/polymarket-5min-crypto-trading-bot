@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from maker_bot.config import AppConfig, RiskConfig, SimulationConfig, StrategyConfig, TradingMode, load_config, reset_runtime
+from maker_bot.direction import assess
 from maker_bot.events import EventBus
 from maker_bot.execution import ClipSchedule
 from maker_bot.live import LiveTradingDisabled, _redact, assert_live_allowed, live_preflight
@@ -700,6 +701,15 @@ def market_snapshot(config: AppConfig, market: Any, spot_feed: Any, chainlink: A
         out["depth"] = market.depth(12, slug=slug)
         out["trades"] = market.recent_trades(50, slug=slug)
         out["md"] = market.health()
+        flow = getattr(market, "flow", None)
+        if flow is not None:
+            try:
+                seen = flow(slug=slug)
+                fair = out.get("fair_up")
+                out["direction"] = assess(now=wall, trades=seen["trades"], window_flow=seen["window"],
+                                          depth=out["depth"], fair_up=float(fair) if fair is not None else None)
+            except Exception:
+                out["direction"] = None
     if engine is not None:
         position = engine.markets.get(slug)
         if position is not None and position.last_fair is not None:
