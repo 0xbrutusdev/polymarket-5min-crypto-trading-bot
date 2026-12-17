@@ -175,7 +175,12 @@ def main(argv: list[str] | None = None) -> None:
         bot.offset = offset
     else:
         bot = Bot(config, bus=bus)
-    server = TerminalServer(bot, state, host=args.host, port=args.port)
+    polymarket = None
+    if config.live_enabled and config.funder:
+        from maker_bot.polyaccount import PolymarketAccount
+
+        polymarket = PolymarketAccount(config.funder, config.polygon_rpc).start()
+    server = TerminalServer(bot, state, host=args.host, port=args.port, polymarket=polymarket)
     bot.start()
     server.start()
     print(f"{config.trading_mode.value} terminal at {server.url}"

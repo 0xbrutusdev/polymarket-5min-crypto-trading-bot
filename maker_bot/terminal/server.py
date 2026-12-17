@@ -47,9 +47,11 @@ class ControlError(Exception):
 
 class TerminalServer:
     def __init__(self, bot: Any, state: TerminalState, *, host: str = "127.0.0.1", port: int = 8765,
-                 token: str | None = None) -> None:
+                 token: str | None = None, polymarket: Any = None) -> None:
         self.bot = bot
         self.state = state
+        # PolymarketAccount (portfolio, cash, P/L as polymarket.com shows them); LIVE only.
+        self.polymarket = polymarket
         self.token = token or secrets.token_urlsafe(24)
         self.stopping = threading.Event()
         self._history: tuple[float, float, dict] | None = None
@@ -89,6 +91,11 @@ class TerminalServer:
             except Exception as exc:  # a view must never take the stream down
                 out[name] = {"error": f"{type(exc).__name__}: {exc}"[:200]}
         out["controls"] = bool(getattr(bot, "controllable", True))
+        if self.polymarket is not None:
+            try:
+                out["polymarket"] = self.polymarket.snapshot()
+            except Exception as exc:
+                out["polymarket"] = {"error": f"{type(exc).__name__}: {exc}"[:200]}
         return out
 
     def full(self, cursors: dict | None = None) -> tuple[dict, dict]:

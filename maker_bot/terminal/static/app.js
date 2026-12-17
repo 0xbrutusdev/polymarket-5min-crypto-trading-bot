@@ -432,37 +432,128 @@
     box.hidden = !text; box.textContent = text; box.className = 'alert' + (kind === 'warn' ? ' warn' : '');
   }
 
-  // ---------------------------------------------------------------- tiles
-  function tile(host, k, v, s, cls) {
-    const t = el('div', 'tile'); t.appendChild(el('div', 'k', k)); t.appendChild(el('div', 'v ' + (cls || ''), v)); t.appendChild(el('div', 's', s || ' '));
-    host.appendChild(t);
+  // ---------------------------------------------------------------- account cards
+  // Polymarket-style: Portfolio | Profit/Loss with ranges | this bot's own figures.
+  // LIVE reads the wallet from Polymarket's public API (frame.polymarket);
+  // SIMULATION shows the paper account in the same layout.
+  const RANGES = [['1d', '1D'], ['1w', '1W'], ['1m', '1M'], ['all', 'ALL']];
+  S.pnlRange = localStorage.getItem('pnlRange') || '1d';
+  const money = (v) => { const x = n(v); return Number.isFinite(x) ? '$' + fmt(x) : '-'; };
+  const smoney = (v) => { const x = n(v); return Number.isFinite(x) ? (x > 0 ? '+' : x < 0 ? '−' : '') + '$' + fmt(Math.abs(x)) : '-'; };
+  function stamp(ts, range) {
+    const d = new Date(ts * 1000), p = (x) => String(x).padStart(2, '0');
+    const day = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    return range === '1d' || range === 'session' ? day + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) : day;
   }
+
+  function sparkline(host, series, range) {
+    const W = 360, H = 64, pad = 3, NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('preserveAspectRatio', 'none'); svg.classList.add('spark');
+    host.appendChild(svg);
+    if (series.length < 2) { host.appendChild(el('div', 'spark-empty', 'no trades in this range')); return; }
+    const xs = series.map((q) => q[0]), ys = series.map((q) => q[1]);
+    const x0 = xs[0], x1 = xs[xs.length - 1] || x0 + 1, lo = Math.min(0, ...ys), hi = Math.max(0, ...ys);
+    const sx = (x) => pad + (W - 2 * pad) * (x - x0) / Math.max(1, x1 - x0);
+    const sy = (y) => H - pad - (H - 2 * pad) * (y - lo) / Math.max(1e-9, hi - lo);
+    const mk = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); svg.appendChild(e); return e; };
+    mk('line', { x1: 0, x2: W, y1: sy(0), y2: sy(0), class: 'spark-zero' });
+    const d = series.map((q, i) => (i ? 'L' : 'M') + sx(q[0]).toFixed(1) + ' ' + sy(q[1]).toFixed(1)).join(' ');
+    mk('path', { d: d + ` L${sx(x1)} ${sy(0)} L${sx(x0)} ${sy(0)} Z`, class: 'spark-area' });
+    mk('path', { d, class: 'spark-line', 'vector-effect': 'non-scaling-stroke' });
+    const cross = mk('line', { y1: 0, y2: H, class: 'spark-cross', visibility: 'hidden' });
+    const hit = mk('rect', { x: 0, y: 0, width: W, height: H, fill: 'transparent' });
+    hit.addEventListener('mousemove', (e) => {
+      const box = svg.getBoundingClientRect(), x = x0 + (x1 - x0) * Math.max(0, Math.min(1, (e.clientX - box.left) / box.width));
+      let i = 0; while (i < xs.length - 1 && Math.abs(xs[i + 1] - x) <= Math.abs(xs[i] - x)) i++;
+      cross.setAttribute('x1', sx(xs[i])); cross.setAttribute('x2', sx(xs[i])); cross.setAttribute('visibility', 'visible');
+      showTip(e.clientX, e.clientY, stamp(xs[i], range), [{ name: 'P/L', value: smoney(ys[i]) }]);
+    });
+    hit.addEventListener('mouseleave', () => { cross.setAttribute('visibility', 'hidden'); hideTip(); });
+  }
+
+  function card(host, cls) { const c = el('div', 'acard ' + (cls || '')); host.appendChild(c); return c; }
+  function line(host, k, v, cls) { const r = el('div', 'arow'); r.appendChild(el('span', 'k', k)); r.appendChild(el('span', 'v ' + (cls || ''), v)); host.appendChild(r); }
+
   function renderTiles() {
-    const host = $('tiles'), p = S.f.pnl || {}, a = S.account || {}, risk = (S.config || {}).risk || {};
-    const sig = JSON.stringify([p, a, S.f.exposure, S.fills.length]);
+    const host = $('tiles'), p = S.f.pnl || {}, a = S.account || {}, risk = (S.config || {}).risk || {}, pm = S.f.polymarket;
+    const sig = JSON.stringify([p, a, S.f.exposure, S.cycles.length, pm && [pm.updated, pm.cash, pm.positions, pm.error],
+      S.pnlRange, pm ? 0 : S.equity.length]);
     if (S.sig.tiles === sig) return; S.sig.tiles = sig;
     host.replaceChildren();
-    if (a.kind === 'simulated') {
-      tile(host, 'Simulated equity', fmt(n(a.starting_balance) + n(p.total)), 'started with ' + fmt(a.starting_balance, 0) + ' USDC');
-      tile(host, 'Free balance', fmt(a.usdc), a.locked != null ? fmt(a.locked) + ' in minted sets' : 'virtual USDC');
-    } else if (a.kind === 'live') {
-      tile(host, 'USDC collateral', a.usdc != null ? fmt(a.usdc) : '-', a.funder ? 'wallet ' + a.funder.slice(0, 8) + '…' : 'real account');
+    const live = !!pm;
+
+    // Portfolio
+    const pf = card(host, 'portfolio');
+    const head = el('div', 'ahead'); head.appendChild(el('span', 'atitle', live ? 'Portfolio' : 'Paper portfolio'));
+    const avail = el('div', 'avail'); avail.appendChild(el('span', 'k', 'Available to trade'));
+    head.appendChild(avail); pf.appendChild(head);
+    let value, cash, day, sub;
+    if (live) {
+        value = pm.portfolio; cash = pm.cash; day = ((pm.ranges || {})['1d'] || {}).pnl;
+      sub = 'positions ' + money(pm.positions) + ' · ' + (pm.wallet ? pm.wallet.slice(0, 6) + '…' + pm.wallet.slice(-4) : '');
+    } else if (a.kind === 'simulated') {
+      value = n(a.starting_balance) + n(p.total); cash = a.usdc; day = p.total;
+      sub = 'started with ' + money(a.starting_balance) + (a.locked != null ? ' · ' + money(a.locked) + ' in minted sets' : '');
     } else {
-      tile(host, 'Account', '-', 'not connected');
+      value = a.usdc; cash = a.usdc; day = null; sub = a.kind === 'live' ? 'Polymarket data unavailable' : 'not connected';
     }
+    avail.appendChild(el('span', 'v', money(cash)));
+    pf.appendChild(el('div', 'hero', money(value)));
+    const base = n(value) - n(day);
+    const pctTxt = Number.isFinite(base) && base > 0 ? ' (' + fmt(Math.abs(100 * n(day) / base)) + '%)' : '';
+    pf.appendChild(el('div', 'chg ' + signCls(day), Number.isFinite(n(day)) ? smoney(day) + pctTxt + (live ? ' past day' : ' this session') : ' '));
+    pf.appendChild(el('div', 'asub', sub));
+    if (live && pm.error) pf.appendChild(el('div', 'asub warn', 'partial data: ' + pm.error));
+
+    // Profit / Loss
+    const pl = card(host, 'pnl');
+    const h2 = el('div', 'ahead'); h2.appendChild(el('span', 'atitle', 'Profit/Loss'));
+    const pills = el('div', 'ranges');
+    const ranges = live ? RANGES : [['session', 'SESSION']];
+    const sel = live ? S.pnlRange : 'session';
+    for (const [key, label] of ranges) {
+      const b = el('button', 'range' + (key === sel ? ' on' : ''), label);
+      if (live) b.onclick = () => { S.pnlRange = key; localStorage.setItem('pnlRange', key); S.sig.tiles = null; renderTiles(); };
+      pills.appendChild(b);
+    }
+    h2.appendChild(pills); pl.appendChild(h2);
+    let r;
+    if (live) r = (pm.ranges || {})[sel] || { series: [], pnl: null };
+    else {
+      const eq = S.equity.map((q) => [q[0], q[1]]);
+      r = { series: eq, pnl: p.total, realized: p.realized, unrealized: p.unrealized, volume: p.volume, trades: S.fills.length };
+    }
+    pl.appendChild(el('div', 'hero ' + signCls(r.pnl), smoney(r.pnl)));
+    if (live) pl.appendChild(el('div', 'chg ' + signCls(r.net), smoney(r.net) + ' after fees'));
+    const chart = el('div', 'sparkhost'); pl.appendChild(chart);
+    sparkline(chart, r.series || [], sel);
+    const br = el('div', 'breakdown');
+    if (live) {
+      line(br, 'Fees', smoney(r.fees), signCls(r.fees));
+      line(br, 'Rebates', smoney(r.rebates), signCls(r.rebates));
+      line(br, 'Volume', money(r.volume));
+      line(br, 'Trades', Number.isFinite(n(r.trades)) ? String(Math.round(n(r.trades))) : '-');
+    } else {
+      line(br, 'Realized', smoney(r.realized), signCls(r.realized));
+      line(br, 'Open, marked', smoney(r.unrealized), signCls(r.unrealized));
+      line(br, 'Sold notional', money(r.volume));
+      line(br, 'Fills', String(r.trades));
+    }
+    pl.appendChild(br);
+
+    // This bot
+    const bt = card(host, 'botcard');
+    bt.appendChild(el('div', 'ahead')).appendChild(el('span', 'atitle', 'This bot'));
+    const wins = S.cycles.filter((c) => c.pnl > 0).length;
+    line(bt, 'Realized, session', smoney(p.realized), signCls(p.realized));
+    line(bt, 'Today (UTC) / loss limit', smoney(p.today) + ' / ' + money(risk.max_daily_loss), signCls(p.today));
+    line(bt, 'Exposure / limit', money(S.f.exposure) + ' / ' + money(risk.max_total_exposure));
+    line(bt, 'Win rate', (S.cycles.length ? Math.round(100 * wins / S.cycles.length) + '%' : '-') + ' of ' + S.cycles.length + ' windows');
     if (a.capital) {
       const c = a.capital;
-      tile(host, 'Trading capital', fmt(c.equity), c.stopped ? 'drawdown stop reached: not trading'
-        : 'of ' + fmt(c.capital, 0) + ' set, next split ' + fmt(c.next_split, 0), c.stopped ? 'neg' : '');
+      line(bt, 'Trading capital', c.stopped ? 'drawdown stop: not trading' : money(c.equity) + ', next split ' + fmt(c.next_split, 0), c.stopped ? 'neg' : '');
     }
-    tile(host, 'Total PnL', signed(p.total), 'realized + open marked', signCls(p.total));
-    tile(host, 'Realized', signed(p.realized), (p.closed ?? 0) + ' settled windows', signCls(p.realized));
-    tile(host, 'Open, marked', signed(p.unrealized), 'pairs at 1, excess at bid', signCls(p.unrealized));
-    tile(host, 'Realized today, UTC', signed(p.today), 'loss limit ' + fmt(risk.max_daily_loss, 0), signCls(p.today));
-    tile(host, 'Exposure', fmt(S.f.exposure, 0), 'limit ' + fmt(risk.max_total_exposure, 0) + ' USDC');
-    const wins = S.cycles.filter((c) => c.pnl > 0).length;
-    tile(host, 'Win rate', S.cycles.length ? Math.round(100 * wins / S.cycles.length) + '%' : '-', wins + ' of ' + S.cycles.length + ' windows');
-    tile(host, 'Sold notional', fmt(p.volume), p.sold_winner_pct != null ? 'sold the winner ' + Math.round(p.sold_winner_pct * 100) + '%' : S.fills.length + ' fills');
   }
 
   // ---------------------------------------------------------------- book, tape, positions, risk
