@@ -171,7 +171,7 @@ python -m pytest
 | `POLYGON_RPC` | 未设置 | Polygon RPC 地址，逗号分隔 |
 | `ALCHEMY_KEYS` | 未设置 | Alchemy Key，逗号分隔；每个都作为备用节点 |
 | `POLYMARKET_BUILDER_*` | 自动创建 | 中继器凭证；首次实盘启动时创建并写入 `.env` |
-| `SPLIT_SIZE` | `750` | 每个窗口铸造的完整份额数 |
+| `SPLIT_SIZE` | `750` | 每个窗口铸造的完整份额数，每份 1 USDC。最小为 5：交易所拒绝少于 5 份的订单 |
 | `SPLIT_LEAD_SECONDS` | `293` | 提前多少秒铸造下一个窗口 |
 | `FLATTEN_DELAY_SECONDS` | `358` | 在此时间点合并剩余成对份额 |
 | `REDEEM_DELAY_SECONDS` | `366` | 赎回未配对的胜方份额 |
@@ -184,6 +184,7 @@ python -m pytest
 | `MAX_POSITION` | `800` | 每个结果的最大份额 |
 | `MAX_ORDER_SIZE` | `20` | 每笔订单最大份额 |
 | `MAX_DAILY_LOSS` | `1000` | 当日已实现亏损达到此值后停止下新单 |
+| `IGNORE_DAILY_LOSS` | `0` | 设为 `1` 时，超过 `MAX_DAILY_LOSS` 后仍继续交易；`MAX_DRAWDOWN` 仍会停止机器人。仅在启动时读取，修改后需重启 |
 | `MAX_DRAWDOWN` | `0` | 跨日累计已实现亏损达到此值后停止机器人；`0` 为关闭 |
 | `MAX_TOTAL_EXPOSURE` | `3000` | 总敞口上限 |
 | `MAX_OPEN_MARKETS` | `8` | 同时开放的市场数 |

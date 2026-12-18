@@ -154,7 +154,8 @@ def account_report(config: AppConfig | None = None) -> list[str]:
         f"confirm {'yes' if os.environ.get('LIVE_TRADING_CONFIRM') == 'YES' else 'no'}",
         f"signature_type {config.signature_type}",
         f"capital {config.trading_capital if config.trading_capital is not None else 'not set'}"
-        f"  exposure cap {config.risk.max_total_exposure}  daily loss cap {config.risk.max_daily_loss}",
+        f"  exposure cap {config.risk.max_total_exposure}  daily loss cap "
+        f"{'OFF (IGNORE_DAILY_LOSS)' if config.risk.ignore_daily_loss else config.risk.max_daily_loss}",
         f"strategy split {config.strategy.split_size} lead {config.strategy.split_lead_seconds}s redeem {config.strategy.redeem_delay_seconds}s merge {config.strategy.flatten_delay_seconds}s",
     ]
     private_key = os.environ.get("POLYMARKET_PRIVATE_KEY") or ""

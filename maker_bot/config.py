@@ -214,6 +214,9 @@ class RiskConfig:
     max_position_per_outcome: Decimal = Decimal("800")
     max_order_size: Decimal = Decimal("20")
     max_daily_loss: Decimal = Decimal("1000")
+    # Operator override: keep minting and quoting past `max_daily_loss`. Set
+    # only from the environment at start. `max_drawdown` still stops the bot.
+    ignore_daily_loss: bool = False
     # Total realised loss, across days, after which nothing new is minted or
     # quoted until an operator resets the account (--init) or raises this.
     # The daily limit resets at midnight UTC; this one does not. 0 = off.
@@ -477,6 +480,7 @@ def load_config() -> AppConfig:
             max_position_per_outcome=_decimal("MAX_POSITION", str(plan.max_position_per_outcome) if plan else "800"),
             max_order_size=_decimal("MAX_ORDER_SIZE", str(plan.max_order_size) if plan else "20"),
             max_daily_loss=_decimal("MAX_DAILY_LOSS", str(plan.max_daily_loss) if plan else "1000"),
+            ignore_daily_loss=_flag("IGNORE_DAILY_LOSS", False),
             max_drawdown=_decimal("MAX_DRAWDOWN", str(plan.max_drawdown) if plan else "0"),
             max_total_exposure=_decimal("MAX_TOTAL_EXPOSURE", str(plan.max_total_exposure) if plan else "3000"),
             max_open_markets=_int("MAX_OPEN_MARKETS", plan.max_open_markets if plan else 8),

@@ -61,7 +61,7 @@ def check_order(
         raise RiskRefusal("EMERGENCY_STOP")
     if state.data_stale:
         raise RiskRefusal("STALE_DATA")
-    if state.realized_pnl_today <= -risk.max_daily_loss:
+    if not risk.ignore_daily_loss and state.realized_pnl_today <= -risk.max_daily_loss:
         raise RiskRefusal("MAX_DAILY_LOSS")
     if risk.max_drawdown > 0 and state.realized_total <= -risk.max_drawdown:
         raise RiskRefusal("MAX_DRAWDOWN")

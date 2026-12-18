@@ -662,7 +662,7 @@
     const biggest = Math.max(0, ...(S.f.positions || []).map((r) => Math.max(n(r.up), n(r.down))));
     const meters = [
       ['Exposure, USDC', n(S.f.exposure), n(risk.max_total_exposure), 0],
-      ['Loss today, USDC', Math.max(0, -n(p.today)), n(risk.max_daily_loss), 2],
+      ['Loss today, USDC' + (risk.ignore_daily_loss ? ' (limit overridden, still trading)' : ''), Math.max(0, -n(p.today)), n(risk.max_daily_loss), 2],
       ...(n(risk.max_drawdown) > 0 ? [['Total loss (drawdown stop), USDC', Math.max(0, -n(p.since_reset)), n(risk.max_drawdown), 2]] : []),
       ['Open markets', open.length, n(risk.max_open_markets), 0],
       ['Largest position, shares', biggest, n(risk.max_position_per_outcome), 0],

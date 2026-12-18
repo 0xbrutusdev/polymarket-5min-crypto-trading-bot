@@ -228,6 +228,9 @@ class Engine:
             self._log({"event": "pnl_mismatch", "slug": market.slug, "gap": str(gap), "cash": str(market.cash)})
 
     def daily_loss_breached(self) -> bool:
+        """Today's loss stops trading. Never true under IGNORE_DAILY_LOSS."""
+        if self.config.risk.ignore_daily_loss:
+            return False
         return self.risk_state.realized_pnl_today <= -self.config.risk.max_daily_loss
 
     def drawdown_breached(self) -> bool:

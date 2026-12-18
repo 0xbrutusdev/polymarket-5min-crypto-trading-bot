@@ -171,7 +171,7 @@ Set these in the environment or in `maker_bot/.env` (gitignored). A variable alr
 | `POLYGON_RPC` | unset | Polygon RPC URLs, comma separated |
 | `ALCHEMY_KEYS` | unset | Alchemy keys, comma separated; each becomes a failover endpoint |
 | `POLYMARKET_BUILDER_*` | created | Relayer credentials; the first live start creates them and writes them to `.env` |
-| `SPLIT_SIZE` | `750` | Complete sets minted per window |
+| `SPLIT_SIZE` | `750` | Complete sets minted per window, 1 USDC each. Minimum 5: the exchange refuses orders under 5 shares |
 | `SPLIT_LEAD_SECONDS` | `293` | How early the next window is minted |
 | `FLATTEN_DELAY_SECONDS` | `358` | Merge remaining pairs at this offset |
 | `REDEEM_DELAY_SECONDS` | `366` | Redeem the unpaired winner |
@@ -184,6 +184,7 @@ Set these in the environment or in `maker_bot/.env` (gitignored). A variable alr
 | `MAX_POSITION` | `800` | Shares per outcome |
 | `MAX_ORDER_SIZE` | `20` | Shares per order |
 | `MAX_DAILY_LOSS` | `1000` | Halt new orders after this realised loss today |
+| `IGNORE_DAILY_LOSS` | `0` | `1` keeps trading past `MAX_DAILY_LOSS`. `MAX_DRAWDOWN` still stops the bot. Read at start, so restart after changing it |
 | `MAX_DRAWDOWN` | `0` | Total realised loss across days that stops the bot; `0` = off |
 | `MAX_TOTAL_EXPOSURE` | `3000` | Gross exposure cap |
 | `MAX_OPEN_MARKETS` | `8` | Markets open at once |
