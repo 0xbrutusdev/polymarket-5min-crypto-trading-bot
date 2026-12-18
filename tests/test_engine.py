@@ -295,3 +295,40 @@ def test_emergency_stop_file_halts_everything(tmp_path):
     actions = engine.step(now=now, book=book_at(now), last_up_trade=None, resolved=False, winner=None, emergency_stop=False)
     assert all(a.kind == "HALT" for a in actions) and actions
     assert not any(o.live for _, o in engine.live_orders())
+
+
+def test_ignore_daily_loss_keeps_trading_but_not_past_the_drawdown_stop(tmp_path):
+    engine = make_engine(tmp_path, max_daily_loss=Decimal("10"), max_drawdown=Decimal("30"), ignore_daily_loss=True)
+    engine.pnl_day = portfolio._utc_day(BASE)
+    engine.risk_state.realized_pnl_today = engine.risk_state.realized_total = Decimal("-20")
+    t = BASE + WINDOW - engine.config.strategy.split_lead_seconds
+    actions = engine.step(now=t, book=book_at(t), last_up_trade=None, resolved=False, winner=None, emergency_stop=False)
+    upcoming = engine.markets[market_slug(BASE + WINDOW, engine.config.strategy)]
+    assert [a.kind for a in actions if a.slug == upcoming.slug] == ["SPLIT"]
+
+    def order():
+        return check_order(now=t, position=upcoming, outcome="Up", side=Side.SELL, price=Decimal("0.5"), size=Decimal("5"),
+                           open_markets=1, gross_exposure=Decimal("0"), risk=engine.config.risk, state=engine.risk_state,
+                           reference=Decimal("0.5"))
+
+    assert order()
+    engine.risk_state.realized_total = Decimal("-30")
+    with pytest.raises(RiskRefusal, match="MAX_DRAWDOWN"):
+        order()
+
+
+def test_a_minimum_split_still_quotes_both_sides(tmp_path):
+    """SPLIT_SIZE=5: one 5-share order per side, never refused for inventory."""
+    from maker_bot.config import StrategyConfig
+
+    engine = make_engine(tmp_path, strategy=StrategyConfig(split_size=Decimal("5")))
+    start = BASE + WINDOW
+    t = start - engine.config.strategy.split_lead_seconds
+    engine.step(now=t, book=book_at(t), last_up_trade=None, resolved=False, winner=None, emergency_stop=False)
+    for now in range(start, start + 30):
+        engine.step(now=now, book=book_at(now), last_up_trade=None, resolved=False, winner=None, emergency_stop=False,
+                    spot=Decimal("100000"), beat=Decimal("100000"))
+    market = engine.markets[market_slug(start, engine.config.strategy)]
+    assert market.split_size == 5 and market.cash == -5
+    assert {o.outcome: o.size for o in market.orders.values() if o.live} == {"Up": Decimal("5"), "Down": Decimal("5")}
+    assert not events(engine, "risk_refuse")

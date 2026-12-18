@@ -332,3 +332,10 @@ def test_without_trading_capital_the_policy_defaults_stand(sim_env):
     config = load_config()
     assert config.trading_capital is None and config.strategy.split_size == Decimal("750")
     assert config.simulation.starting_balance == Decimal("5000")
+
+
+def test_ignore_daily_loss_comes_from_the_environment(monkeypatch, sim_env):
+    monkeypatch.delenv("IGNORE_DAILY_LOSS", raising=False)
+    assert load_config().risk.ignore_daily_loss is False
+    monkeypatch.setenv("IGNORE_DAILY_LOSS", "1")
+    assert load_config().risk.ignore_daily_loss is True

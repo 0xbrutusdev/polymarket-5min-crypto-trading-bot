@@ -535,6 +535,81 @@
     bids.forEach((b) => host.appendChild(row('bid', b)));
   }
 
+  // ---------------------------------------------------------------- order flow
+  // UP buyers left (green), DOWN buyers right (red), the direction read in the middle.
+  const FLOW_AGE = 30;            // seconds a "+$12" bubble stays up
+  const seenChips = new Set();
+  const usd = (v) => { const x = n(v); return Number.isFinite(x) ? '$' + (x >= 1000 ? (x / 1000).toFixed(1) + 'k' : Math.round(x)) : '-'; };
+  function flowColumn(host, outcome, m, d) {
+    host.replaceChildren();
+    const side = (m.depth || {})[outcome] || {};
+    const head = el('div', 'fhead');
+    head.appendChild(el('span', 'fname', (outcome === 'Up' ? '▲ UP' : '▼ DOWN') + ' buyers'));
+    const bb = n(side.best_bid), ba = n(side.best_ask);
+    head.appendChild(el('span', 'fprice', Number.isFinite(bb + ba) ? 'bid ' + px(bb) + ' · ask ' + px(ba) : ''));
+    host.appendChild(head);
+    const sig = (key) => ((d && d.signals) || []).find((s) => s.key === key) || {};
+    const pick = (key) => (outcome === 'Up' ? sig(key).up_usd : sig(key).down_usd);
+    const tot = el('div', 'ftot');
+    for (const [k, key] of [['15 s', 'flow_15s'], ['60 s', 'flow_60s'], ['window', 'flow_window']]) {
+      const b = el('div'); b.appendChild(el('span', 'k', k)); b.appendChild(el('span', 'v', usd(pick(key)))); tot.appendChild(b);
+    }
+    host.appendChild(tot);
+    const chips = el('div', 'chips');
+    const now = S.f.server_time || Date.now() / 1000;
+    const buys = (m.trades || []).filter((t) => t.outcome === outcome && t.side === 'BUY' && now - n(t.ts) <= FLOW_AGE).reverse().slice(0, 24);
+    if (!buys.length) chips.appendChild(el('span', 'dim', 'no ' + outcome + ' buys in the last ' + FLOW_AGE + ' s'));
+    for (const t of buys) {
+      const amount = n(t.price) * n(t.size), age = now - n(t.ts);
+      const key = outcome + t.ts + t.price + t.size;
+      const c = el('span', 'chip' + (seenChips.has(key) ? '' : ' pop'), '+$' + (amount >= 10 ? Math.round(amount) : amount.toFixed(2)));
+      seenChips.add(key);
+      c.style.fontSize = Math.round(11 + Math.min(17, Math.sqrt(Math.max(0, amount)) * 1.6)) + 'px';
+      c.style.opacity = String(Math.max(0.3, 1 - age / FLOW_AGE * 0.7));
+      c.title = qty(t.size) + ' ' + outcome + ' @ ' + px(t.price) + ', ' + clock(n(t.ts));
+      chips.appendChild(c);
+    }
+    if (seenChips.size > 3000) seenChips.clear();
+    host.appendChild(el('div', 'k dim', 'pressure = buy ' + outcome + ' + sell ' + (outcome === 'Up' ? 'Down' : 'Up')));
+    host.appendChild(chips);
+  }
+  function renderFlow() {
+    const m = S.f.market || {}, d = m.direction;
+    const sig = JSON.stringify([m.slug, d, (m.trades || []).length, (m.trades || []).slice(-1), Math.floor((S.f.server_time || 0) / 2)]);
+    if (S.sig.flow === sig) return; S.sig.flow = sig;
+    flowColumn($('flow-up'), 'Up', m, d);
+    flowColumn($('flow-down'), 'Down', m, d);
+    const mid = $('flow-mid'); mid.replaceChildren();
+    if (!d) { mid.appendChild(el('div', 'empty', 'Waiting for the book and trades')); return; }
+    const v = el('div', 'verdict ' + d.call);
+    v.appendChild(el('span', 'call', d.call === 'UP' ? '▲ UP' : d.call === 'DOWN' ? '▼ DOWN' : '◆ NEUTRAL'));
+    const used = d.signals.filter((s) => s.value !== null).length;
+    v.appendChild(el('span', 'conv', Math.round(100 * d.strength) + '% lean' + (d.call !== 'NEUTRAL' ? ' · ' + d.agree + ' of ' + used + ' signals agree' : '')));
+    mid.appendChild(v);
+    const f60 = d.signals.find((s) => s.key === 'flow_60s') || {};
+    const up = n(f60.up_usd) || 0, dn = n(f60.down_usd) || 0;
+    const us = n(f60.up_shares) || 0, ds = n(f60.down_shares) || 0, share = us + ds > 0 ? us / (us + ds) : 0.5;
+    const tug = el('div', 'tug');
+    const u = el('div', 'u'); u.style.width = (100 * share) + '%'; const dd = el('div', 'd'); dd.style.width = (100 * (1 - share)) + '%';
+    tug.appendChild(u); tug.appendChild(dd); mid.appendChild(tug);
+    const tl = el('div', 'tuglbl');
+    tl.appendChild(el('span', '', 'UP ' + usd(up) + ' (' + Math.round(100 * share) + '%)'));
+    tl.appendChild(el('span', '', 'pressure, last 60 s, by shares'));
+    tl.appendChild(el('span', '', usd(dn) + ' (' + Math.round(100 * (1 - share)) + '%) DOWN'));
+    mid.appendChild(tl);
+    const g = el('div', 'sigs');
+    for (const s of d.signals) {
+      g.appendChild(el('span', 'k', s.label));
+      const bar = el('div', 'dbar');
+      if (s.value !== null) { const i = el('i', s.value >= 0 ? 'u' : 'd'); i.style.width = (50 * Math.min(1, Math.abs(s.value))) + '%'; bar.appendChild(i); }
+      bar.title = s.label + ': ' + (s.value === null ? 'not enough data' : signed(s.value, 2)) + ' (weight ' + s.weight + ')';
+      g.appendChild(bar);
+      g.appendChild(el('span', 'v ' + (s.value === null ? 'dim' : s.value > 0 ? 'pos' : s.value < 0 ? 'neg' : ''), s.value === null ? '–' : signed(s.value, 2)));
+    }
+    mid.appendChild(g);
+    mid.appendChild(el('div', 'fnote', 'A summary of the flow, book and spot, not a forecast. The bot does not trade on it.'));
+  }
+
   function table(cols, rows, emptyText) {
     if (!rows.length) return el('div', 'empty', emptyText || 'Nothing yet');
     const t = el('table'), head = el('tr');
@@ -587,7 +662,7 @@
     const biggest = Math.max(0, ...(S.f.positions || []).map((r) => Math.max(n(r.up), n(r.down))));
     const meters = [
       ['Exposure, USDC', n(S.f.exposure), n(risk.max_total_exposure), 0],
-      ['Loss today, USDC', Math.max(0, -n(p.today)), n(risk.max_daily_loss), 2],
+      ['Loss today, USDC' + (risk.ignore_daily_loss ? ' (limit overridden, still trading)' : ''), Math.max(0, -n(p.today)), n(risk.max_daily_loss), 2],
       ...(n(risk.max_drawdown) > 0 ? [['Total loss (drawdown stop), USDC', Math.max(0, -n(p.since_reset)), n(risk.max_drawdown), 2]] : []),
       ['Open markets', open.length, n(risk.max_open_markets), 0],
       ['Largest position, shares', biggest, n(risk.max_position_per_outcome), 0],
@@ -818,7 +893,7 @@
   let queued = false;
   function render() {
     queued = false;
-    renderHeader(); renderAlert(); renderTiles(); renderBook('Up'); renderBook('Down'); renderSide(); renderCharts(); renderTabs();
+    renderHeader(); renderAlert(); renderTiles(); renderBook('Up'); renderBook('Down'); renderSide(); renderFlow(); renderCharts(); renderTabs();
   }
   function schedule() { if (!queued) { queued = true; requestAnimationFrame(render); } }
 

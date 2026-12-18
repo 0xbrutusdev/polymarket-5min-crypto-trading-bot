@@ -370,10 +370,10 @@ def _run_live_locked(config: AppConfig, stop: threading.Event | None, quiet: boo
         collateral = None
         if not quiet:
             print(f"collateral check skipped: {_redact(str(exc))}", flush=True)
-    problems = live_preflight(config, collateral=collateral, open_markets=engine.open_count(),
-                              expected=engine.free_capital())
+    problems = live_preflight(config, collateral=collateral, open_markets=engine.open_count())
     if problems:
         raise LiveTradingDisabled("; ".join(problems))
+    engine.follow_wallet(collateral)
     from maker_bot.liveadapter import LiveExecutionAdapter
 
     # The same guarded adapter the terminal's bot uses: order validation, the

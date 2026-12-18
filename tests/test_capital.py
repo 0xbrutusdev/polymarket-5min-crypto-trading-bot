@@ -149,19 +149,53 @@ def test_a_state_file_from_before_the_upgrade_loads(tmp_path):
     assert engine.risk_state.realized_total == 0 and engine.risk_state.realized_pnl_today == Decimal("-3")
 
 
-def test_live_start_is_refused_when_the_wallet_is_below_the_capital(tmp_path):
+def test_live_start_is_refused_only_when_the_wallet_cannot_fund_a_minimum_order(tmp_path, monkeypatch):
     config = capital_engine(tmp_path, mode=TradingMode.LIVE).config
-
-    def short(**kw) -> bool:
-        return any("TRADING_CAPITAL" in p for p in live_preflight(config, **kw))
-
-    assert short(collateral=Decimal("150"), open_markets=0)
-    assert not short(collateral=Decimal("199.5"), open_markets=0)
-    assert not short(collateral=Decimal("350"), open_markets=0)
-    # After a 40 loss the books expect 160, and 160 is enough.
-    assert not short(collateral=Decimal("160"), open_markets=0, expected=Decimal("160"))
+    monkeypatch.setenv("ALLOW_TOUCH_QUOTING", "YES")
+    for enough in ("151.36", "50", "17", "350"):
+        assert live_preflight(config, collateral=Decimal(enough), open_markets=0) == []
+    assert "too small" in live_preflight(config, collateral=Decimal("16"), open_markets=0)[0]
     # Windows still open hold part of the wallet; the check waits for them.
-    assert not short(collateral=Decimal("80"), open_markets=2, expected=Decimal("80"))
+    assert live_preflight(config, collateral=Decimal("5"), open_markets=2) == []
+
+
+def test_sizes_follow_a_wallet_below_the_capital(tmp_path):
+    engine = capital_engine(tmp_path)
+    engine.follow_wallet(Decimal("151.36"))
+    assert engine.equity() == engine.free_capital() == Decimal("151.36")
+    assert events(engine, "capital_follows_wallet")[0]["planned"] == "200"
+    assert engine.risk_state.realized_total == 0  # a shortfall is not a loss
+    step(engine, MINT_AT)
+    assert events(engine, "split")[0]["size"] == "45"
+    # With a window open the wallet reads low; the figure must not move.
+    engine.follow_wallet(Decimal("106.36"))
+    assert engine.equity() == Decimal("151.36")
+    engine.save()
+    again = capital_engine(tmp_path)
+    again.load()
+    assert again.equity() == Decimal("151.36")
+
+
+def test_a_wallet_at_or_above_the_books_restores_the_planned_size(tmp_path):
+    engine = capital_engine(tmp_path)
+    engine.risk_state.realized_total = Decimal("-10")
+    engine.follow_wallet(Decimal("150"))
+    assert engine.equity() == Decimal("150")
+    engine.follow_wallet(Decimal("150"))  # a second start does not count it twice
+    assert engine.equity() == Decimal("150")
+    engine.follow_wallet(None)  # unread: keep the last known figure
+    assert engine.equity() == Decimal("150")
+    engine.follow_wallet(Decimal("500"))
+    assert engine.equity() == Decimal("190")
+
+
+def test_a_changed_capital_drops_the_old_shortfall(tmp_path):
+    engine = capital_engine(tmp_path)
+    engine.follow_wallet(Decimal("150"))
+    engine.save()
+    changed = capital_engine(tmp_path, capital="150")
+    changed.load()
+    assert changed.equity() == Decimal("150")
 
 
 def test_a_flat_simulated_account_follows_a_changed_capital(tmp_path):

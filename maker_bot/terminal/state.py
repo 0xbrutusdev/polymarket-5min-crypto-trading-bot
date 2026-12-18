@@ -106,6 +106,8 @@ def describe(record: dict) -> str:
         return f"HALT: {get('reason')}"
     if event == "risk_refuse":
         return f"risk gate refused {get('outcome')} {get('size')} @ {get('price')}: {get('reason')}"
+    if event == "capital_follows_wallet":
+        return f"wallet holds {get('wallet')} USDC, books expected {get('planned')}; sizing from the lower of the two"
     if event == "transition":
         return str(get("note") or "")
     if event == "tx_confirmed":

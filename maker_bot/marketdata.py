@@ -117,6 +117,10 @@ class MarketBook:
     prints: deque = field(default_factory=deque)
     trades: deque = field(default_factory=lambda: deque(maxlen=TRADES_KEEP))
     trade_count: int = 0
+    # Taker shares and USDC for the whole window, by outcome and taker side.
+    # `trades` keeps only the last TRADES_KEEP prints; a busy window has more.
+    flow_totals: dict = field(default_factory=lambda: {
+        unit: {"Up": {"BUY": 0.0, "SELL": 0.0}, "Down": {"BUY": 0.0, "SELL": 0.0}} for unit in ("shares", "usd")})
     # Wall-clock intervals with no socket: [down_at, up_at or None while down].
     gaps: list[list[float | None]] = field(default_factory=list)
     backfilled: int = 0
@@ -322,6 +326,15 @@ class MarketFeed:
                 return []
             return list(market.trades)[-count:]
 
+    def flow(self, *, slug: str | None = None) -> dict:
+        """Whole-window taker shares and USDC by outcome and side, and the recent prints."""
+        with self._lock:
+            market = self._markets.get(slug or self._current or "")
+            if market is None:
+                return {"window": None, "trades": []}
+            window = {unit: {o: dict(s) for o, s in by.items()} for unit, by in market.flow_totals.items()}
+            return {"window": window, "trades": list(market.trades)}
+
     def health(self) -> dict:
         wall = self._clock()
         with self._lock:
@@ -392,6 +405,9 @@ class MarketFeed:
             market.trade_count += 1
             market.trades.append({"ts": p.at, "outcome": p.outcome, "side": p.side, "price": str(p.price),
                                   "size": str(p.size), "source": source})
+            if p.side in market.flow_totals["shares"].get(p.outcome, {}):
+                market.flow_totals["shares"][p.outcome][p.side] += float(p.size)
+                market.flow_totals["usd"][p.outcome][p.side] += float(p.price * p.size)
             if source == "ws":
                 self._stamp(market, wall, "ws")
             else:
