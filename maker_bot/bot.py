@@ -414,10 +414,10 @@ class Bot:
                     collateral = adapter.collateral()
                 except Exception:
                     pass
-                self.preflight = live_preflight(self.config, collateral=collateral, open_markets=self.engine.open_count(),
-                                                expected=self.engine.free_capital())
+                self.preflight = live_preflight(self.config, collateral=collateral, open_markets=self.engine.open_count())
                 if self.preflight:
                     raise LiveTradingDisabled("; ".join(self.preflight))
+                self.engine.follow_wallet(collateral)
                 self.recovery = adapter.recover(self.engine)
                 if self.recovery.get("errors"):
                     # An order from the last run may still be resting unpriced.

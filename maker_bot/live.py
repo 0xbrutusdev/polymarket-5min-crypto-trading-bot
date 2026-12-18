@@ -11,7 +11,7 @@ import os
 from decimal import Decimal
 from typing import Callable
 
-from maker_bot.config import AppConfig, TradingMode, load_config
+from maker_bot.config import AppConfig, CapitalPlan, TradingMode, load_config
 
 
 class LiveTradingDisabled(RuntimeError):
@@ -106,13 +106,7 @@ def read_collateral(config: AppConfig) -> Decimal:
     return Decimal(str(raw or "0")) / Decimal("1000000")
 
 
-# Slack between the wallet and the bot's own books before the start is
-# refused (rounding in fills and merges).
-CAPITAL_TOLERANCE = Decimal("1")
-
-
-def live_preflight(config: AppConfig, *, collateral: Decimal | None, open_markets: int,
-                   expected: Decimal | None = None) -> list[str]:
+def live_preflight(config: AppConfig, *, collateral: Decimal | None, open_markets: int) -> list[str]:
     """Reasons the live loop must not start. Empty means go.
 
     Quoting off the Polymarket touch (QUOTE_MODE=touch, or FAIR_EDGE=0)
@@ -123,26 +117,25 @@ def live_preflight(config: AppConfig, *, collateral: Decimal | None, open_market
     funder cannot pay for reverts on the relayer and halts the window, so an
     empty wallet is refused unless there are open markets left to unwind.
 
-    With TRADING_CAPITAL set, every mint is sized from the capital plus the
-    PnL realised so far. `expected` is that figure (the engine's free
-    capital; the capital itself for an account that has not traded). A
-    wallet holding less would have every third mint refused, so the start is
-    refused instead, with what to change.
+    With TRADING_CAPITAL set, a wallet holding less than that is fine: the
+    engine sizes from what is there (Engine.follow_wallet). Only a wallet too
+    small for the venue's minimum order is refused.
     """
     problems: list[str] = []
     touch = config.strategy.quote_mode == "touch" or config.strategy.fair_edge <= 0
     if touch and os.environ.get("ALLOW_TOUCH_QUOTING") != "YES":
         problems.append("touch quoting (QUOTE_MODE=touch or FAIR_EDGE=0) is not validated against a real book in "
                         "live; set ALLOW_TOUCH_QUOTING=YES to opt in")
-    if collateral is not None and collateral < config.strategy.split_size and open_markets == 0:
+    if collateral is None or open_markets > 0:
+        return problems
+    minimum = config.strategy.min_order_size
+    if config.trading_capital is not None:
+        if CapitalPlan.split_for(collateral) < minimum:
+            needed = minimum * CapitalPlan.CONCURRENT_WINDOWS / (1 - CapitalPlan.RESERVE)
+            problems.append(f"collateral {collateral.quantize(Decimal('0.01'))} USDC is too small to trade; "
+                            f"it needs at least {needed.quantize(Decimal('0.01'))} USDC for a {minimum}-share split")
+    elif collateral < config.strategy.split_size:
         problems.append(f"collateral {collateral.quantize(Decimal('0.01'))} USDC is below SPLIT_SIZE {config.strategy.split_size}")
-    if config.trading_capital is not None and collateral is not None and open_markets == 0:
-        needed = config.trading_capital if expected is None else expected
-        if collateral < needed - CAPITAL_TOLERANCE:
-            problems.append(f"collateral {collateral.quantize(Decimal('0.01'))} USDC is below the "
-                            f"{needed.quantize(Decimal('0.01'))} USDC the bot is sized for (TRADING_CAPITAL "
-                            f"{config.trading_capital} and the PnL so far); fund the wallet or set TRADING_CAPITAL "
-                            "to what it holds")
     return problems
 
 

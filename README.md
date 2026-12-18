@@ -81,7 +81,7 @@ ssh -i key.pem -N -L 8765:127.0.0.1:8765 ubuntu@YOUR_SERVER_IP
 
 ## Recent Highlights
 
-- `TRADING_CAPITAL` controls the bot in both modes; each mint shrinks after losses and never exceeds the planned split.
+- `TRADING_CAPITAL` controls the bot in both modes; each mint shrinks after losses and never exceeds the planned split. If the wallet holds less than this, the bot starts anyway and sizes from what the wallet holds; the loss limits still come from `TRADING_CAPITAL`.
 - Fill cooldown (10 s) and a final-minute pause are on by default; on replay they cut the one-sided losses that came from several clips taken in one move.
 - Live reads V2 positions from Polymarket's position manager and resolution from gamma, because the legacy CTF contract never reports for these markets.
 - Polymarket's auto-redeem is detected on-chain: a merge or redeem it already paid is recorded as done instead of halting the window.

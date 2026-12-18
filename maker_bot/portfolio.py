@@ -100,6 +100,9 @@ class Engine:
     # Called with every decision record after it is written (the terminal's
     # event bus). A sink that raises is ignored: the log is the record.
     sink: Callable[[dict], None] | None = None
+    # How far the wallet fell short of TRADING_CAPITAL plus the booked PnL at
+    # the last start with nothing open. Sizes follow the wallet, not the plan.
+    wallet_shortfall: Decimal = Decimal("0")
     _saved_text: str = field(default="", repr=False, compare=False)
     _pruned_window: int = field(default=0, repr=False, compare=False)
 
@@ -241,9 +244,27 @@ class Engine:
 
     def equity(self) -> Decimal | None:
         """Trading capital plus everything realised since the account was
-        reset. None when no TRADING_CAPITAL is set."""
+        reset, less what the wallet was found short of that. None when no
+        TRADING_CAPITAL is set."""
         capital = self.config.trading_capital
-        return None if capital is None else capital + self.risk_state.realized_total
+        return None if capital is None else capital + self.risk_state.realized_total - self.wallet_shortfall
+
+    def follow_wallet(self, collateral: Decimal | None) -> None:
+        """Size from what the wallet really holds when that is less than the
+        books say (losses before the history was cleared, a withdrawal).
+
+        Only with nothing open: until a window closes its cash is still on its
+        way back and the wallet reads low. A wallet holding more changes
+        nothing; TRADING_CAPITAL stays the ceiling. PnL and the loss limits
+        are not touched.
+        """
+        if self.config.trading_capital is None or collateral is None or self.open_count():
+            return
+        planned = (self.free_capital() or Decimal("0")) + self.wallet_shortfall
+        shortfall = max(planned - collateral, Decimal("0"))
+        if shortfall != self.wallet_shortfall:
+            self.wallet_shortfall = shortfall
+            self._log({"event": "capital_follows_wallet", "slug": "", "wallet": str(collateral), "planned": str(planned)})
 
     def free_capital(self) -> Decimal | None:
         """What the account should hold in USDC right now: equity less the
@@ -848,6 +869,7 @@ class Engine:
             "pnl_day": self.pnl_day,
             "realized_pnl_today": str(self.risk_state.realized_pnl_today),
             "realized_total": str(self.risk_state.realized_total),
+            "wallet_shortfall": str(self.wallet_shortfall),
             "capital_basis": "" if self.config.trading_capital is None else str(self.config.trading_capital),
             "markets": [
                 {
@@ -922,8 +944,11 @@ class Engine:
         self.pnl_day = str(payload.get("pnl_day") or "")
         self.risk_state.realized_pnl_today = Decimal(str(payload.get("realized_pnl_today") or "0"))
         self.risk_state.realized_total = Decimal(str(payload.get("realized_total") or "0"))
+        self.wallet_shortfall = Decimal(str(payload.get("wallet_shortfall") or "0"))
         basis = "" if self.config.trading_capital is None else str(self.config.trading_capital)
         saved_basis = payload.get("capital_basis")
+        if saved_basis is not None and saved_basis != basis:
+            self.wallet_shortfall = Decimal("0")  # measured against the old figure
         if saved_basis is not None and saved_basis != basis and self.risk_state.realized_total != 0:
             # TRADING_CAPITAL was changed (a deposit, a withdrawal, a new
             # budget). The new figure is what the account holds now, so the
